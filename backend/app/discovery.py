@@ -6,6 +6,7 @@ import time
 from typing import Dict, Any, Callable, List, Optional
 from app.database import upsert_device
 from app.network import (
+    add_route_for_apipa_peer,
     get_active_ethernet_interfaces,
     get_ethernet_arp_neighbors,
     is_ip_on_ethernet_subnet,
@@ -36,6 +37,7 @@ class DiscoveryEngine:
         self.known_peers: Dict[str, Dict[str, Any]] = {}  # device_id -> details
         self.mismatched_peers: Dict[str, Dict[str, Any]] = {}  # Ethernet cable peers on different subnet
         self.blocked_device_ids: set = set()
+        self._probe_cooldowns: Dict[str, float] = {}  # ip -> last probe timestamp
         self._listener_task: Optional[asyncio.Task] = None
         self._beacon_task: Optional[asyncio.Task] = None
         self._cleanup_task: Optional[asyncio.Task] = None
@@ -212,6 +214,9 @@ class DiscoveryEngine:
                     "timestamp": time.time()
                 }).encode("utf-8")
                 self._send_via_ethernet(eth_iface["ip_address"], pong, ip)
+                if ip.startswith("169.254.") and not eth_iface["ip_address"].startswith("169.254."):
+                    # Also broadcast PONG on Ethernet in case static-IP host lacks a unicast route to APIPA
+                    self._send_via_ethernet(eth_iface["ip_address"], pong, "255.255.255.255")
 
         except Exception as e:
             logger.debug(f"Error handling discovery datagram from {addr}: {e}")
@@ -304,10 +309,18 @@ class DiscoveryEngine:
         """Fast fallback TCP PING probe on Ethernet-only IPs when Windows Firewall drops UDP broadcast."""
         from app.protocol import encode_message, read_message
 
+        now = time.time()
+        eligible_ips = [ip for ip in target_ips if now - self._probe_cooldowns.get(ip, 0) >= 10.0]
+        if not eligible_ips:
+            return
+
         async def probe_one(ip: str):
+            self._probe_cooldowns[ip] = time.time()
             eth_match = is_ip_on_ethernet_subnet(ip)
             if not eth_match or ip == eth_match["ip_address"]:
                 return
+            if ip.startswith("169.254.") and not eth_match["ip_address"].startswith("169.254."):
+                await asyncio.to_thread(add_route_for_apipa_peer, ip, eth_match["interface_name"])
             writer = None
             try:
                 # local_addr binds the TCP connection strictly to the Ethernet IP so it cannot route over Wi-Fi
@@ -347,7 +360,7 @@ class DiscoveryEngine:
                     except Exception:
                         pass
 
-        await asyncio.gather(*(probe_one(ip) for ip in target_ips), return_exceptions=True)
+        await asyncio.gather(*(probe_one(ip) for ip in eligible_ips), return_exceptions=True)
 
     async def _cleanup_loop(self):
         while self.running:

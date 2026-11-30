@@ -161,7 +161,8 @@ def get_active_ethernet_interfaces() -> List[Dict[str, Any]]:
 
 def is_ip_on_ethernet_subnet(peer_ip: str) -> Optional[Dict[str, Any]]:
     """
-    Verifies that peer_ip falls strictly within an active physical Ethernet adapter's subnet.
+    Verifies that peer_ip falls strictly within an active physical Ethernet adapter's subnet,
+    or is a link-local APIPA (169.254.x.x) address reachable over an active physical Ethernet cable.
     Returns the matching Ethernet interface dict, or None if the IP came over Wi-Fi / non-Ethernet.
     """
     try:
@@ -169,14 +170,47 @@ def is_ip_on_ethernet_subnet(peer_ip: str) -> Optional[Dict[str, Any]]:
     except Exception:
         return None
 
-    for eth in get_active_ethernet_interfaces():
+    eth_ifaces = get_active_ethernet_interfaces()
+    for eth in eth_ifaces:
         try:
             net = ipaddress.IPv4Network(f"{eth['ip_address']}/{eth['netmask']}", strict=False)
             if addr in net:
                 return eth
         except Exception:
             continue
+
+    # Direct Ethernet cable connections commonly use link-local APIPA (169.254.x.x) on one side
+    # even when the other PC has a static IP (e.g., 192.168.123.2). Accept it if Ethernet is up
+    # and the IP does not belong to any non-Ethernet / Wi-Fi / virtual adapter.
+    if peer_ip.strip().startswith("169.254.") and eth_ifaces and not is_ip_on_non_ethernet_subnet(peer_ip):
+        return eth_ifaces[0]
+
     return None
+
+
+def add_route_for_apipa_peer(peer_ip: str, iface_name: str) -> bool:
+    """
+    Attempts to add a session-only on-link route for 169.254.0.0/16 on the given Ethernet
+    interface so a PC with a static IP can reach an APIPA peer over the cable.
+    Runs silently without UAC prompts; returns True if the command succeeded.
+    """
+    if sys.platform != "win32" or not peer_ip.strip().startswith("169.254.") or not iface_name:
+        return False
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            [
+                "netsh", "interface", "ipv4", "add", "route",
+                "169.254.0.0/16", iface_name, "nexthop=0.0.0.0", "store=active"
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=creationflags,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
 
 
 def is_ip_on_wifi_subnet(peer_ip: str) -> bool:

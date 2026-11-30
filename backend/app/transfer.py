@@ -58,6 +58,7 @@ class TransferEngine:
         self.pending_requests_data: Dict[str, Dict[str, Any]] = {} # transfer_id -> modal payload
         self.request_decisions: Dict[str, bool] = {}          # transfer_id -> accepted/rejected
         self.custom_save_paths: Dict[str, str] = {}           # transfer_id -> chosen folder
+        self._recent_conn_times: Dict[str, List[float]] = {}  # peer_ip -> timestamps for flood protection
 
     async def start(self):
         """Starts TCP transfer listener on port 52521."""
@@ -83,10 +84,29 @@ class TransferEngine:
                 logger.error(f"Error emitting event {event_type}: {e}")
 
     # ================= RECEIVER SIDE =================
+    def _is_rate_limited(self, peer_ip: str) -> bool:
+        """Limits rapid-fire TCP connection floods from a single peer IP."""
+        if not peer_ip or peer_ip == "127.0.0.1":
+            return False
+        now = time.time()
+        window = [t for t in self._recent_conn_times.get(peer_ip, []) if now - t < 5.0]
+        window.append(now)
+        self._recent_conn_times[peer_ip] = window
+        return len(window) > 15
+
     async def _handle_client_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         peer_addr = writer.get_extra_info("peername")
         peer_ip = peer_addr[0] if peer_addr else ""
-        logger.info(f"Incoming TCP connection from {peer_addr}")
+        logger.debug(f"Incoming TCP connection from {peer_addr}")
+
+        if self._is_rate_limited(peer_ip):
+            logger.debug(f"Rate-limited excessive TCP connections from {peer_ip}")
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return
 
         # Strictly enforce Ethernet-only peer connections (permit 127.0.0.1 for local automated tests)
         if peer_ip and peer_ip != "127.0.0.1":
@@ -124,6 +144,8 @@ class TransferEngine:
                 await writer.drain()
                 writer.close()
                 return
+
+            logger.info(f"Incoming transfer request from {peer_addr}")
 
             transfer_id = request["transfer_id"]
             sender_id = request["sender_id"]
@@ -521,10 +543,12 @@ class TransferEngine:
             logger.info(f"Connecting to peer {peer_ip}:{peer_port} for transfer {transfer_id}...")
             local_bind_addr = None
             if peer_ip != "127.0.0.1":
-                from app.network import is_ip_on_ethernet_subnet
+                from app.network import add_route_for_apipa_peer, is_ip_on_ethernet_subnet
                 eth_match = is_ip_on_ethernet_subnet(peer_ip)
                 if not eth_match:
                     raise ConnectionError(f"Ethernet cable not connected to {peer_ip} (Wi-Fi transfers are disabled). Plug in the LAN cable and ensure both PCs are on the same Ethernet subnet.")
+                if peer_ip.startswith("169.254.") and not eth_match["ip_address"].startswith("169.254."):
+                    await asyncio.to_thread(add_route_for_apipa_peer, peer_ip, eth_match["interface_name"])
                 local_bind_addr = (eth_match["ip_address"], 0)
 
             last_err = None
@@ -543,6 +567,12 @@ class TransferEngine:
                         await asyncio.sleep(0.8)
 
             if not reader or not writer:
+                err_str = str(last_err)
+                if "1231" in err_str or "1232" in err_str:
+                    raise ConnectionError(
+                        f"Subnet mismatch reaching {peer_ip}:{peer_port} ({last_err}). "
+                        "Click 'Enable Auto-IP' on the Dashboard or Devices page so both PCs share the same Ethernet subnet."
+                    )
                 raise ConnectionError(f"Connection to peer {peer_ip}:{peer_port} timed out after 3 attempts ({last_err}). Ensure WireDrop is open on target PC and Windows Firewall allows port {peer_port}.")
 
             # 1. Send TRANSFER_REQUEST

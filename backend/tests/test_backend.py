@@ -157,3 +157,45 @@ def test_configure_ethernet_encoded_command(monkeypatch):
     assert "-EncodedCommand" in launcher_args
     decoded_launcher = base64.b64decode(launcher_args[-1]).decode("utf-16-le")
     assert "Start-Process powershell.exe -Verb RunAs" in decoded_launcher
+
+
+def test_apipa_peer_accepted_with_static_ethernet(monkeypatch):
+    from app import network as net_mod
+
+    fake_eth = [{
+        "interface_name": "Ethernet",
+        "ip_address": "192.168.123.2",
+        "netmask": "255.255.255.0",
+        "broadcast": "192.168.123.255",
+        "mac_address": "00-11-22-33-44-55",
+        "is_up": True,
+        "speed_mbps": 1000,
+        "is_ethernet": True,
+        "is_wifi": False,
+        "is_loopback": False,
+        "dhcp_enabled": False
+    }]
+    monkeypatch.setattr(net_mod, "get_active_ethernet_interfaces", lambda: fake_eth)
+    monkeypatch.setattr(net_mod, "is_ip_on_non_ethernet_subnet", lambda ip: ip.startswith("10.10.28."))
+
+    assert net_mod.is_ip_on_ethernet_subnet("169.254.46.23") is not None
+    assert net_mod.is_ip_on_ethernet_subnet("10.10.28.81") is None
+
+
+def test_transfer_rate_limiter_and_probe_cooldown():
+    from app.transfer import TransferEngine
+    from app.discovery import DiscoveryEngine
+
+    engine = TransferEngine("local-id", "LocalPC", 52521)
+    assert engine._is_rate_limited("127.0.0.1") is False
+
+    for _ in range(15):
+        assert engine._is_rate_limited("169.254.46.23") is False
+    # 16th rapid connection within 5s is rate-limited
+    assert engine._is_rate_limited("169.254.46.23") is True
+
+    disc = DiscoveryEngine("local-id", "LocalPC", 52521, 52520)
+    import time
+    disc._probe_cooldowns["169.254.46.23"] = time.time()
+    # Should return immediately without probing due to 10s cooldown
+    asyncio.run(disc._tcp_probe_peers(["169.254.46.23"]))
