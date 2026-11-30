@@ -225,14 +225,32 @@ async def diagnostic_ping(req: DiagnosticPingRequest):
             pass
         rtt = int((time.time() - t0) * 1000)
         logger.info(f"Diagnostic ping to {ip}:{port} SUCCESS: {pong} ({rtt}ms)")
+        peer_id = pong.get("device_id")
+        peer_name = pong.get("device_name", "WireDrop Peer")
+        if peer_id and discovery_engine and peer_id != discovery_engine.device_id:
+            from app.network import is_ip_on_ethernet_subnet
+            if is_ip_on_ethernet_subnet(ip):
+                peer_data = {
+                    "device_id": peer_id,
+                    "device_name": peer_name,
+                    "ip_address": ip,
+                    "transfer_port": port,
+                    "os": "Windows",
+                    "last_seen": time.time(),
+                }
+                is_new = peer_id not in discovery_engine.known_peers
+                discovery_engine.known_peers[peer_id] = peer_data
+                upsert_device(peer_id, peer_name, ip, port)
+                if is_new and discovery_engine.on_device_discovered:
+                    asyncio.create_task(discovery_engine.on_device_discovered(peer_data))
         return {
             "success": True,
             "ip": ip,
             "port": port,
             "rtt_ms": rtt,
-            "device_id": pong.get("device_id", "peer"),
-            "device_name": pong.get("device_name", "WireDrop Peer"),
-            "message": f"Connected! Peer '{pong.get('device_name')}' answered on port {port} in {rtt}ms."
+            "device_id": peer_id or "peer",
+            "device_name": peer_name,
+            "message": f"Connected! Peer '{peer_name}' answered on port {port} in {rtt}ms."
         }
     except asyncio.TimeoutError:
         logger.warning(f"Diagnostic ping to {ip}:{port} timed out")

@@ -340,11 +340,11 @@ class DiscoveryEngine:
                         self.transfer_port,
                         local_addr=(eth_match["ip_address"], 0)
                     ),
-                    timeout=0.5
+                    timeout=2.0
                 )
                 writer.write(encode_message({"type": "PING"}))
                 await writer.drain()
-                pong = await asyncio.wait_for(read_message(reader), timeout=0.6)
+                pong = await asyncio.wait_for(read_message(reader), timeout=1.5)
                 peer_id = pong.get("device_id")
                 if not peer_id or peer_id == self.device_id or peer_id in self.blocked_device_ids:
                     return
