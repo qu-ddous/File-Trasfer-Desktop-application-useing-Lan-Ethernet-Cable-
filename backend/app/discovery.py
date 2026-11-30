@@ -160,41 +160,123 @@ class DiscoveryEngine:
                     "timestamp": time.time()
                 }).encode("utf-8")
 
-                # Broadcast on active connected adapter subnets
-                destinations = []
-                for iface in get_network_interfaces():
-                    if iface["is_up"] and iface.get("broadcast") and iface["broadcast"] != "255.255.255.255":
-                        destinations.append(iface["broadcast"])
-                    ip_str = iface.get("ip_address", "")
-                    if iface["is_up"] and ip_str and not ip_str.startswith("127.") and not "Unplugged" in ip_str:
-                        parts = ip_str.split(".")
-                        if len(parts) == 4:
-                            destinations.append(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+                # Strictly use physical Ethernet interfaces ONLY (never Wi-Fi or virtual adapters)
+                ifaces = get_network_interfaces()
+                eth_ifaces = [
+                    i for i in ifaces
+                    if i["is_up"]
+                    and i.get("is_ethernet")
+                    and not i.get("is_wifi")
+                    and not ("virtual" in i["interface_name"].lower() or "vethernet" in i["interface_name"].lower())
+                    and i.get("ip_address")
+                    and not i["ip_address"].startswith("127.")
+                    and "Unplugged" not in i["ip_address"]
+                ]
+                local_ips = {i["ip_address"] for i in eth_ifaces}
 
-                # Fallback to global broadcast only if no specific subnet found
-                if not destinations:
-                    destinations.append("255.255.255.255")
+                if not eth_ifaces:
+                    await asyncio.sleep(1.5)
+                    continue
 
-                # Unicast directly to all saved device IPs from the database
+                # Force-bind UDP broadcast out of each physical Ethernet adapter (zero Wi-Fi)
+                for eth in eth_ifaces:
+                    eth_ip = eth["ip_address"]
+                    parts = eth_ip.split(".")
+                    targets = {"255.255.255.255"}
+                    if eth.get("broadcast"):
+                        targets.add(eth["broadcast"])
+                    if len(parts) == 4:
+                        targets.add(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+                        if eth_ip.startswith("169.254."):
+                            targets.add("169.254.255.255")
+
+                    try:
+                        bcast_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        bcast_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                        bcast_sock.setblocking(False)
+                        bcast_sock.bind((eth_ip, 0))
+                        for t in targets:
+                            try:
+                                bcast_sock.sendto(msg, (t, self.discovery_port))
+                            except (OSError, socket.error):
+                                pass
+                        bcast_sock.close()
+                    except Exception:
+                        pass
+
+                # Also unicast to saved Ethernet peer IPs via Ethernet-bound socket
+                saved_ips = []
                 try:
                     saved_devices = get_devices()
                     for d in saved_devices:
                         target_ip = d.get("last_known_ip")
-                        if target_ip and target_ip not in ("127.0.0.1", "0.0.0.0") and "Unplugged" not in target_ip:
-                            destinations.append(target_ip)
+                        if target_ip and target_ip not in ("127.0.0.1", "0.0.0.0") and target_ip not in local_ips and "Unplugged" not in target_ip:
+                            saved_ips.append(target_ip)
+                            try:
+                                self._transport.sendto(msg, (target_ip, self.discovery_port))
+                            except (OSError, socket.error):
+                                pass
                 except Exception:
                     pass
 
-                for target in set(destinations):
-                    try:
-                        self._transport.sendto(msg, (target, self.discovery_port))
-                    except (OSError, socket.error):
-                        # Silently ignore unrouted interface / unreachable host errors
-                        pass
+                # Fast TCP Ping probe on Ethernet subnet (.1-.5) & saved IPs if no peers online yet
+                if not self.known_peers and eth_ifaces:
+                    probe_targets = set(saved_ips)
+                    for eth in eth_ifaces:
+                        parts = eth["ip_address"].split(".")
+                        if len(parts) == 4:
+                            prefix = f"{parts[0]}.{parts[1]}.{parts[2]}"
+                            for host_num in range(1, 6):
+                                candidate = f"{prefix}.{host_num}"
+                                if candidate not in local_ips:
+                                    probe_targets.add(candidate)
+                    if probe_targets:
+                        asyncio.create_task(self._tcp_probe_peers(list(probe_targets)))
             except Exception as e:
                 logger.debug(f"Error in beacon loop: {e}")
 
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(1.5)
+
+    async def _tcp_probe_peers(self, target_ips: List[str]):
+        """Fast fallback TCP PING probe when Windows Firewall blocks UDP broadcast."""
+        from app.protocol import encode_message, read_message
+
+        async def probe_one(ip: str):
+            writer = None
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(ip, self.transfer_port),
+                    timeout=0.5
+                )
+                writer.write(encode_message({"type": "PING"}))
+                await writer.drain()
+                pong = await asyncio.wait_for(read_message(reader), timeout=0.6)
+                peer_id = pong.get("device_id")
+                if not peer_id or peer_id == self.device_id or peer_id in self.blocked_device_ids:
+                    return
+                peer_data = {
+                    "device_id": peer_id,
+                    "device_name": pong.get("device_name", f"PC ({ip})"),
+                    "ip_address": ip,
+                    "transfer_port": self.transfer_port,
+                    "os": "Windows",
+                    "last_seen": time.time()
+                }
+                is_new = peer_id not in self.known_peers
+                self.known_peers[peer_id] = peer_data
+                upsert_device(peer_id, peer_data["device_name"], ip, self.transfer_port)
+                if is_new and self.on_device_discovered:
+                    asyncio.create_task(self.on_device_discovered(peer_data))
+            except Exception:
+                pass
+            finally:
+                if writer:
+                    try:
+                        writer.close()
+                    except Exception:
+                        pass
+
+        await asyncio.gather(*(probe_one(ip) for ip in target_ips), return_exceptions=True)
 
     async def _cleanup_loop(self):
         while self.running:

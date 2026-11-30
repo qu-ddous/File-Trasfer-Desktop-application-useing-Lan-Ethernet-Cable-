@@ -90,17 +90,10 @@ def get_best_lan_ip() -> Optional[Dict[str, Any]]:
             "is_loopback": False
         }
             
-    # 2. If no Ethernet adapter hardware exists on PC, check other physical candidates
-    candidates = [
-        i for i in ifaces 
-        if i["is_up"] and not i["is_loopback"] and not i["ip_address"].startswith("127.")
-    ]
-    if candidates:
-        return candidates[0]
-
+    # 2. Never fall back to Wi-Fi — WireDrop is strictly direct Ethernet cable only
     return {
-        "interface_name": "Ethernet (No Link)",
-        "ip_address": "127.0.0.1",
+        "interface_name": "Ethernet (Cable Unplugged)",
+        "ip_address": "Cable Unplugged",
         "broadcast": "255.255.255.255",
         "mac_address": "",
         "is_up": False,

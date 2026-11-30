@@ -102,13 +102,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
-    // Poll every 2.5 seconds for rock-solid sync
+    // Poll every 1.5 seconds for fast real-time sync
     const interval = setInterval(() => {
       refreshNetwork();
       refreshDevices();
       refreshTransfers();
       checkPendingRequests();
-    }, 2500);
+    }, 1500);
 
     // Setup self-healing auto-reconnecting WebSocket
     let ws: WebSocket | null = null;

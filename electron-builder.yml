@@ -19,7 +19,9 @@ win:
   icon: assets/icon.ico
 nsis:
   oneClick: false
+  perMachine: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: WireDrop
+  include: assets/installer.nsh
