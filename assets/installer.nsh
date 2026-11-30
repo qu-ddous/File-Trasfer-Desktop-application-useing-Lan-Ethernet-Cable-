@@ -6,7 +6,7 @@
 
 !macro customInstall
   ; Remove any auto-created Windows Defender Public-profile Block rules on run.exe / WireDrop.exe
-  nsExec::ExecToLog `powershell.exe -NoProfile -WindowStyle Hidden -Command "Get-NetFirewallRule | Where-Object { ($_.DisplayName -eq 'run.exe' -or $_.DisplayName -eq 'WireDrop.exe' -or $_.DisplayName -like '*WireDrop*') -and $_.Action -eq 'Block' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue"`
+  nsExec::ExecToLog 'powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand RwBlAHQALQBOAGUAdABGAGkAcgBlAHcAYQBsAGwAUgB1AGwAZQAgAHwAIABXAGgAZQByAGUALQBPAGIAagBlAGMAdAAgAHsAIAAoACQAXwAuAEQAaQBzAHAAbABhAHkATgBhAG0AZQAgAC0AZQBxACAAJwByAHUAbgAuAGUAeABlACcAIAAtAG8AcgAgACQAXwAuAEQAaQBzAHAAbABhAHkATgBhAG0AZQAgAC0AZQBxACAAJwBXAGkAcgBlAEQAcgBvAHAALgBlAHgAZQAnACAALQBvAHIAIAAkAF8ALgBEAGkAcwBwAGwAYQB5AE4AYQBtAGUAIAAtAGwAaQBrAGUAIAAnACoAVwBpAHIAZQBEAHIAbwBwACoAJwApACAALQBhAG4AZAAgACQAXwAuAEEAYwB0AGkAbwBuACAALQBlAHEAIAAnAEIAbABvAGMAawAnACAAfQAgAHwAIABSAGUAbQBvAHYAZQAtAE4AZQB0AEYAaQByAGUAdwBhAGwAbABSAHUAbABlACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlAA=='
 
   ; Automatically configure Windows Defender Firewall for WireDrop (all network profiles)
   ExecWait 'netsh advfirewall firewall delete rule name="WireDrop Transfer TCP 52521"'
