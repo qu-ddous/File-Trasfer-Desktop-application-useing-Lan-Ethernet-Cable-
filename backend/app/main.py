@@ -365,18 +365,18 @@ async def list_active_transfers():
         })
     return {"active": res}
 
+@app.get("/api/transfers/incoming")
+async def get_pending_incoming_transfers():
+    if not transfer_engine:
+        return {"pending": []}
+    return {"pending": list(transfer_engine.pending_requests_data.values())}
+
 @app.get("/api/transfers/{transfer_id}")
 async def get_transfer(transfer_id: str):
     details = get_transfer_details(transfer_id)
     if not details:
         raise HTTPException(status_code=404, detail="Transfer not found")
     return details
-
-@app.get("/api/transfers/incoming")
-async def get_pending_incoming_transfers():
-    if not transfer_engine:
-        return {"pending": []}
-    return {"pending": list(transfer_engine.pending_requests_data.values())}
 
 @app.post("/api/transfers/{transfer_id}/accept")
 async def accept_incoming(transfer_id: str, req: AcceptRequest):
