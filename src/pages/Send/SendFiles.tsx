@@ -51,10 +51,12 @@ export const SendFiles: React.FC<SendFilesProps> = ({ onNavigate }) => {
     setIsConnectingManual(true);
     try {
       const res = await api.connectManual(trimmed, 52521);
-      if (res?.status === 'connected' && res?.device?.device_id) {
+      const devId = res?.device_id || res?.device?.device_id;
+      const devName = res?.device_name || res?.device?.device_name || trimmed;
+      if ((res?.status === 'connected' || res?.online) && devId) {
         await refreshDevices();
-        setSelectedDeviceId(res.device.device_id);
-        showToast('success', 'Host Connected', `Linked with ${res.device.device_name} (${trimmed})`);
+        setSelectedDeviceId(devId);
+        showToast('success', 'Host Connected', `Linked with ${devName} (${trimmed})`);
         setManualIp('');
       } else {
         const msg = res?.message || 'Could not reach Host PC on that Ethernet IP.';

@@ -1,4 +1,5 @@
 import { spawn, execFileSync, ChildProcess } from 'child_process';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { app } from 'electron';
@@ -77,8 +78,25 @@ export class BackendManager {
           this.process = null;
         });
 
-        // Resolve after brief buffer to allow server to spin up
-        setTimeout(() => resolve(true), 1500);
+        // Poll until the Python backend is actually listening on 127.0.0.1:52522 (PyInstaller unpacks in ~2-4s)
+        const deadline = Date.now() + 12000;
+        const waitForReady = () => {
+          const req = http.get(`http://127.0.0.1:${this.apiPort}/api/network/status`, (res) => {
+            res.resume();
+            resolve(true);
+          });
+          req.on('error', () => {
+            if (Date.now() >= deadline || !this.process) {
+              resolve(true);
+            } else {
+              setTimeout(waitForReady, 250);
+            }
+          });
+          req.setTimeout(400, () => {
+            req.destroy();
+          });
+        };
+        setTimeout(waitForReady, 300);
       } catch (err) {
         console.error('[BackendManager] Failed to spawn backend:', err);
         resolve(false);

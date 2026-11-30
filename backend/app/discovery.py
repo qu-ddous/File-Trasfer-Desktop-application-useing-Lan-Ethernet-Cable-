@@ -283,21 +283,31 @@ class DiscoveryEngine:
                 except Exception:
                     pass
 
-                # Fast TCP Ping probe on Ethernet ARP neighbors + (.1-.5) & Ethernet saved IPs if no peers online yet
-                if not self.known_peers and eth_ifaces:
-                    probe_targets = set(ethernet_saved_ips)
-                    for eth in eth_ifaces:
-                        arp_peers = await asyncio.to_thread(get_ethernet_arp_neighbors, eth["ip_address"])
-                        for ap in arp_peers:
-                            if ap not in local_ips:
-                                probe_targets.add(ap)
-                        parts = eth["ip_address"].split(".")
-                        if len(parts) == 4 and not eth["ip_address"].startswith("169.254."):
-                            prefix = f"{parts[0]}.{parts[1]}.{parts[2]}"
-                            for host_num in range(1, 6):
-                                candidate = f"{prefix}.{host_num}"
-                                if candidate not in local_ips:
-                                    probe_targets.add(candidate)
+                # Single unified Ethernet peer discovery & keepalive:
+                # 1) Refresh any known peer whose UDP beacon hasn't arrived in >3s via TCP PING (prevents 6s flapping)
+                # 2) If no peers online yet, probe Ethernet ARP neighbors + saved Ethernet IPs + (.1-.5)
+                if eth_ifaces:
+                    now = time.time()
+                    probe_targets = set()
+                    for info in list(self.known_peers.values()):
+                        if now - info.get("last_seen", 0) > 3.0 and info.get("ip_address"):
+                            probe_targets.add(info["ip_address"])
+
+                    if not self.known_peers:
+                        probe_targets.update(ethernet_saved_ips)
+                        for eth in eth_ifaces:
+                            arp_peers = await asyncio.to_thread(get_ethernet_arp_neighbors, eth["ip_address"])
+                            for ap in arp_peers:
+                                if ap not in local_ips:
+                                    probe_targets.add(ap)
+                            parts = eth["ip_address"].split(".")
+                            if len(parts) == 4 and not eth["ip_address"].startswith("169.254."):
+                                prefix = f"{parts[0]}.{parts[1]}.{parts[2]}"
+                                for host_num in range(1, 6):
+                                    candidate = f"{prefix}.{host_num}"
+                                    if candidate not in local_ips:
+                                        probe_targets.add(candidate)
+
                     if probe_targets:
                         asyncio.create_task(self._tcp_probe_peers(list(probe_targets)))
             except Exception as e:
@@ -310,7 +320,7 @@ class DiscoveryEngine:
         from app.protocol import encode_message, read_message
 
         now = time.time()
-        eligible_ips = [ip for ip in target_ips if now - self._probe_cooldowns.get(ip, 0) >= 10.0]
+        eligible_ips = [ip for ip in target_ips if now - self._probe_cooldowns.get(ip, 0) >= 3.5]
         if not eligible_ips:
             return
 
