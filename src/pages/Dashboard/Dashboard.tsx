@@ -16,7 +16,9 @@ import {
   Share2,
   AlertTriangle,
   Wrench,
-  X
+  X,
+  Copy,
+  Check
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToast } from '../../context/ToastContext';
@@ -28,9 +30,10 @@ interface DashboardProps {
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
-  const { networkStatus, devices, activeTransfers, refreshNetwork, refreshDevices, refreshTransfers } = useApp();
+  const { role, setRole, networkStatus, devices, activeTransfers, refreshNetwork, refreshDevices, refreshTransfers } = useApp();
   const { showToast } = useToast();
   const [isConfiguringIp, setIsConfiguringIp] = useState(false);
+  const [copiedIp, setCopiedIp] = useState(false);
   const activeTransfer = activeTransfers.length > 0 ? activeTransfers[0] : null;
   const onlinePeers = devices.filter(d => d.is_online);
   const isPeerConnected = onlinePeers.length > 0;
@@ -65,31 +68,80 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
       {/* Light Hero Banner */}
       <div className="relative overflow-hidden rounded-3xl p-8 bg-white border border-slate-200 shadow-sm text-slate-800">
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-2 max-w-xl">
+          <div className="space-y-3 max-w-xl">
+            <div className="inline-flex items-center gap-1.5 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setRole('client')}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                  role === 'client'
+                    ? 'bg-gradient-to-r from-teal-700 to-emerald-800 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Client Mode (Send Only)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRole('host')}
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                  role === 'host'
+                    ? 'bg-gradient-to-r from-purple-700 to-violet-900 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Host Mode (Receive Only)</span>
+              </button>
+            </div>
             <h2 className="text-3xl font-black tracking-tight text-slate-900">
-              WireDrop Peer-to-Peer
+              {role === 'client' ? 'Client PC — Send Over Ethernet' : 'Host PC — Receive Over Ethernet'}
             </h2>
             <p className="text-slate-600 text-sm font-medium leading-relaxed">
-              Ultra-fast offline file and folder streaming directly across your Ethernet network cable.
-              Zero cloud latency, end-to-end SHA-256 integrity, and complete hardware bandwidth utilization.
+              {role === 'client'
+                ? 'Select files or folders and stream them directly to the Host PC over your Ethernet cable. Auto-detects the Host or connect by IP.'
+                : 'Ready to receive files and folders from any Client PC connected via Ethernet cable with SHA-256 verification.'}
             </p>
+            {role === 'host' && networkStatus?.local_ip && networkStatus.local_ip !== 'Cable Unplugged' && (
+              <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-purple-50 border border-purple-200">
+                <span className="text-xs font-bold text-purple-800">Host IP:</span>
+                <span className="font-mono text-sm font-black text-purple-950">{networkStatus.local_ip}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(networkStatus.local_ip);
+                    setCopiedIp(true);
+                    showToast('success', 'Host IP Copied', `${networkStatus.local_ip} copied to clipboard.`);
+                    setTimeout(() => setCopiedIp(false), 1800);
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-bold cursor-pointer transition-all"
+                >
+                  {copiedIp ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedIp ? 'Copied' : 'Copy IP'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={() => onNavigate('send')}
-              className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-teal-700 to-emerald-800 hover:from-teal-800 hover:to-emerald-900 text-white font-bold text-sm icon-shine transition-all cursor-pointer transform hover:-translate-y-0.5 active:translate-y-0"
-            >
-              <Send className="w-5 h-5 text-white" />
-              <span>Send Files</span>
-            </button>
-            <button
-              onClick={() => onNavigate('receive')}
-              className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-purple-700 to-violet-900 hover:from-purple-800 hover:to-violet-950 text-white font-bold text-sm icon-shine transition-all cursor-pointer transform hover:-translate-y-0.5 active:translate-y-0"
-            >
-              <Download className="w-5 h-5 text-white" />
-              <span>Receive Files</span>
-            </button>
+            {role === 'client' ? (
+              <button
+                onClick={() => onNavigate('send')}
+                className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-teal-700 to-emerald-800 hover:from-teal-800 hover:to-emerald-900 text-white font-bold text-sm icon-shine transition-all cursor-pointer transform hover:-translate-y-0.5 active:translate-y-0"
+              >
+                <Send className="w-5 h-5 text-white" />
+                <span>Send Files</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => onNavigate('receive')}
+                className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-purple-700 to-violet-900 hover:from-purple-800 hover:to-violet-950 text-white font-bold text-sm icon-shine transition-all cursor-pointer transform hover:-translate-y-0.5 active:translate-y-0"
+              >
+                <Download className="w-5 h-5 text-white" />
+                <span>Receive Files</span>
+              </button>
+            )}
             <button
               onClick={() => onNavigate('share')}
               className="flex items-center gap-2.5 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-rose-700 to-pink-900 hover:from-rose-800 hover:to-pink-950 text-white font-bold text-sm icon-shine transition-all cursor-pointer transform hover:-translate-y-0.5 active:translate-y-0"

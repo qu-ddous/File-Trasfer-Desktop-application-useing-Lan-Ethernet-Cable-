@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useToast } from '../context/ToastContext';
+import { useApp } from '../context/AppContext';
 
 interface SidebarProps {
   currentTab: string;
@@ -24,11 +25,11 @@ interface SidebarProps {
   isOnline: boolean;
   onlinePeersCount?: number;
   activeCount: number;
-  appMode?: 'server' | 'client' | 'full';
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, isOnline, onlinePeersCount = 0, activeCount }) => {
   const { showToast } = useToast();
+  const { role, setRole } = useApp();
   const [fixingFirewall, setFixingFirewall] = useState(false);
 
   const handleFixFirewall = async () => {
@@ -47,10 +48,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, isOnline, 
       setFixingFirewall(false);
     }
   };
-  const navItems = [
+  const allNavItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, color: 'from-indigo-700 to-blue-900' },
-    { id: 'send', label: 'Send Files', icon: Send, color: 'from-teal-700 to-emerald-900' },
-    { id: 'receive', label: 'Receive Files', icon: Download, color: 'from-purple-700 to-violet-900' },
+    { id: 'send', label: 'Send Files', icon: Send, color: 'from-teal-700 to-emerald-900', roleOnly: 'client' as const },
+    { id: 'receive', label: 'Receive Files', icon: Download, color: 'from-purple-700 to-violet-900', roleOnly: 'host' as const },
     { id: 'devices', label: 'LAN Devices', icon: Monitor, color: 'from-cyan-700 to-sky-900' },
     { id: 'share', label: 'Share App (EXE)', icon: Share2, color: 'from-rose-700 to-pink-900' },
     { id: 'transfers', label: 'Active Streams', icon: Activity, badge: activeCount > 0 ? activeCount : null, color: 'from-amber-700 to-orange-900' },
@@ -58,6 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, isOnline, 
     { id: 'console', label: 'Console & Logs', icon: Terminal, color: 'from-slate-800 to-zinc-950' },
     { id: 'settings', label: 'Settings', icon: Settings, color: 'from-fuchsia-700 to-purple-950' },
   ];
+  const navItems = allNavItems.filter(item => !item.roleOnly || item.roleOnly === role);
 
   return (
     <aside className="w-64 bg-white border-r border-slate-200 flex flex-col justify-between select-none shadow-sm z-20">
@@ -79,6 +81,36 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, isOnline, 
             <p className="text-[11px] text-slate-500 font-medium -mt-0.5">
               Direct Gigabit Transfer
             </p>
+          </div>
+        </div>
+
+        {/* Role Switcher: Client (Sender) vs Host (Receiver) */}
+        <div className="px-3.5 pt-3.5 pb-1">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setRole('client')}
+              className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-[11px] font-extrabold transition-all cursor-pointer ${
+                role === 'client'
+                  ? 'bg-gradient-to-r from-teal-700 to-emerald-800 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Client (Send)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole('host')}
+              className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-[11px] font-extrabold transition-all cursor-pointer ${
+                role === 'host'
+                  ? 'bg-gradient-to-r from-purple-700 to-violet-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Host (Receive)</span>
+            </button>
           </div>
         </div>
 

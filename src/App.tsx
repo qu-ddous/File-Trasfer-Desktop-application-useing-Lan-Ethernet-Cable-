@@ -23,12 +23,20 @@ const getInitialTab = () => {
 
 const AppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState(getInitialTab);
-  const { networkStatus, activeTransfers, devices } = useApp();
+  const { role, networkStatus, activeTransfers, devices } = useApp();
   const onlinePeersCount = devices.filter(d => d.is_online).length;
+
+  useEffect(() => {
+    if (role === 'client' && currentTab === 'receive') {
+      setCurrentTab('send');
+    } else if (role === 'host' && currentTab === 'send') {
+      setCurrentTab('receive');
+    }
+  }, [role, currentTab]);
 
   return (
     <div className="flex h-screen bg-[#F8FAFC] text-[#0F172A] relative">
-      <IncomingTransferModal onNavigate={setCurrentTab} />
+      {role === 'host' && <IncomingTransferModal onNavigate={setCurrentTab} />}
       <Sidebar
         currentTab={currentTab}
         setTab={setCurrentTab}
@@ -38,8 +46,8 @@ const AppContent: React.FC = () => {
       />
       <main className="flex-1 overflow-y-auto p-8">
         {currentTab === 'dashboard' && <Dashboard onNavigate={setCurrentTab} />}
-        {currentTab === 'send' && <SendFiles onNavigate={setCurrentTab} />}
-        {currentTab === 'receive' && <ReceiveFiles />}
+        {currentTab === 'send' && role === 'client' && <SendFiles onNavigate={setCurrentTab} />}
+        {currentTab === 'receive' && role === 'host' && <ReceiveFiles />}
         {currentTab === 'devices' && <Devices />}
         {currentTab === 'share' && <ShareApp />}
         {currentTab === 'transfers' && <ActiveTransfers />}

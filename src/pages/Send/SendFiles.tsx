@@ -13,7 +13,8 @@ import {
   Layers, 
   Zap, 
   ShieldCheck, 
-  HardDrive 
+  HardDrive,
+  Link2
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { api } from '../../services/api';
@@ -25,16 +26,49 @@ interface SendFilesProps {
 }
 
 export const SendFiles: React.FC<SendFilesProps> = ({ onNavigate }) => {
-  const { devices, refreshTransfers, networkStatus } = useApp();
+  const { devices, refreshTransfers, refreshDevices, networkStatus } = useApp();
   const { showToast } = useToast();
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [compressBeforeSend, setCompressBeforeSend] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [manualIp, setManualIp] = useState('');
+  const [isConnectingManual, setIsConnectingManual] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const selectedPeer = devices.find((d) => d.device_id === selectedDeviceId) || (devices.length > 0 ? devices[0] : undefined);
+  const onlineDevices = devices.filter((d) => d.is_online);
+  const effectiveDeviceId = selectedDeviceId || (onlineDevices.length > 0 ? onlineDevices[0].device_id : '');
+  const selectedPeer = devices.find((d) => d.device_id === effectiveDeviceId);
+
+  const handleConnectManualHost = async () => {
+    const trimmed = manualIp.trim();
+    if (!trimmed) {
+      setErrorMsg('Please enter the Host PC Ethernet IP address (e.g. 169.254.46.82).');
+      return;
+    }
+    setErrorMsg(null);
+    setIsConnectingManual(true);
+    try {
+      const res = await api.connectManual(trimmed, 52521);
+      if (res?.status === 'connected' && res?.device?.device_id) {
+        await refreshDevices();
+        setSelectedDeviceId(res.device.device_id);
+        showToast('success', 'Host Connected', `Linked with ${res.device.device_name} (${trimmed})`);
+        setManualIp('');
+      } else {
+        const msg = res?.message || 'Could not reach Host PC on that Ethernet IP.';
+        setErrorMsg(msg);
+        showToast('error', 'Connection Failed', msg);
+      }
+    } catch (e: any) {
+      const msg = e?.message || 'Could not reach Host PC on port 52521.';
+      setErrorMsg(msg);
+      showToast('error', 'Connection Failed', msg);
+    } finally {
+      setIsConnectingManual(false);
+    }
+  };
 
   const handlePickFiles = async () => {
     if ((window as any).electronAPI?.selectFiles) {
@@ -79,12 +113,12 @@ export const SendFiles: React.FC<SendFilesProps> = ({ onNavigate }) => {
       return;
     }
 
-    if (!selectedDeviceId) {
-      setErrorMsg("Please choose a target receiver computer.");
+    if (!effectiveDeviceId) {
+      setErrorMsg("Please choose or connect a target Host computer.");
       return;
     }
 
-    const peer = devices.find((d) => d.device_id === selectedDeviceId);
+    const peer = devices.find((d) => d.device_id === effectiveDeviceId);
     if (!peer) {
       setErrorMsg("Selected peer device is invalid.");
       return;
@@ -234,24 +268,52 @@ export const SendFiles: React.FC<SendFilesProps> = ({ onNavigate }) => {
 
         {/* Right Column: Peer Selection & Trigger */}
         <div className="space-y-4">
-          <div className="bg-white rounded-3xl border border-[#E6EAF2] p-6 shadow-md hover:shadow-lg transition-all">
-            <h3 className="font-bold text-sm text-[#20263A] mb-3 flex items-center gap-2">
+          <div className="bg-white rounded-3xl border border-[#E6EAF2] p-6 shadow-md hover:shadow-lg transition-all space-y-4">
+            <h3 className="font-bold text-sm text-[#20263A] flex items-center gap-2">
               <Monitor className="w-4 h-4 text-[#0D9488]" />
-              Select Target Computer
+              Select Target Host Computer
             </h3>
 
-            {devices.filter((d) => d.is_online).length === 0 ? (
-              <div className="text-center py-8 text-xs text-[#758096] bg-[#F5F7FC] rounded-2xl p-4 shadow-inner">
-                No online Ethernet computers detected.<br />
-                Plug the Ethernet cable between both PCs and open WireDrop on both machines.
+            {/* Manual Host IP Connect */}
+            <div className="p-3 rounded-2xl bg-[#F5F7FC] border border-[#E6EAF2] space-y-2">
+              <label className="block text-[11px] font-bold text-[#758096] uppercase tracking-wider">
+                Connect Host by IP (Ethernet)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={manualIp}
+                  onChange={(e) => setManualIp(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleConnectManualHost();
+                  }}
+                  placeholder="e.g. 169.254.46.82"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+                />
+                <button
+                  type="button"
+                  onClick={handleConnectManualHost}
+                  disabled={isConnectingManual}
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-teal-700 to-emerald-800 hover:from-teal-800 hover:to-emerald-900 text-white text-xs font-bold cursor-pointer disabled:opacity-50 transition-all shrink-0"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>{isConnectingManual ? 'Connecting...' : 'Connect'}</span>
+                </button>
+              </div>
+            </div>
+
+            {onlineDevices.length === 0 ? (
+              <div className="text-center py-6 text-xs text-[#758096] bg-[#F5F7FC] rounded-2xl p-4 shadow-inner">
+                No auto-detected Host computers yet.<br />
+                Plug the Ethernet cable between both PCs or enter the Host PC IP above.
               </div>
             ) : (
               <div className="space-y-2.5">
-                {devices.filter((d) => d.is_online).map((dev) => (
+                {onlineDevices.map((dev) => (
                   <label
                     key={dev.device_id}
                     className={`flex items-center gap-3.5 p-3.5 rounded-2xl border cursor-pointer transition-all shadow-sm ${
-                      selectedDeviceId === dev.device_id
+                      effectiveDeviceId === dev.device_id
                         ? 'border-[#0D9488] bg-[#0D9488]/5 ring-2 ring-[#0D9488]/20 shadow-md'
                         : 'border-[#E6EAF2] hover:bg-[#F5F7FC]'
                     }`}
@@ -260,7 +322,7 @@ export const SendFiles: React.FC<SendFilesProps> = ({ onNavigate }) => {
                       type="radio"
                       name="target_peer"
                       value={dev.device_id}
-                      checked={selectedDeviceId === dev.device_id}
+                      checked={effectiveDeviceId === dev.device_id}
                       onChange={() => setSelectedDeviceId(dev.device_id)}
                       className="accent-[#0D9488] w-4 h-4"
                     />

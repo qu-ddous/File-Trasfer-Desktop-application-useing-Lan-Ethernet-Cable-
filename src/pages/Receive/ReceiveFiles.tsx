@@ -12,7 +12,8 @@ import {
   Sparkles, 
   Layers,
   Activity,
-  Zap
+  Zap,
+  Copy
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { api } from '../../services/api';
@@ -24,6 +25,7 @@ export const ReceiveFiles: React.FC = () => {
   const { showToast } = useToast();
   const [savePath, setSavePath] = useState<string>('');
   const [isDeciding, setIsDeciding] = useState(false);
+  const [copiedIp, setCopiedIp] = useState(false);
 
   const handleSelectFolder = async () => {
     if ((window as any).electronAPI?.selectFolder) {
@@ -97,7 +99,28 @@ export const ReceiveFiles: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {networkStatus?.local_ip && networkStatus.local_ip !== 'Cable Unplugged' && (
+              <div className="px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-2.5 shadow-xs">
+                <div>
+                  <span className="block text-[10px] font-bold text-slate-500 uppercase">Your Host IP</span>
+                  <span className="font-mono text-sm font-black text-slate-900">{networkStatus.local_ip}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(networkStatus.local_ip);
+                    setCopiedIp(true);
+                    showToast('success', 'Host IP Copied', `${networkStatus.local_ip} copied to clipboard.`);
+                    setTimeout(() => setCopiedIp(false), 1800);
+                  }}
+                  className="p-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white cursor-pointer transition-all"
+                  title="Copy Host IP"
+                >
+                  {copiedIp ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                </button>
+              </div>
+            )}
             <div className="px-5 py-3 rounded-2xl bg-purple-50 border border-purple-100 text-center shadow-xs">
               <span className="block text-2xl font-black text-purple-800">{incomingRequest ? 1 : 0}</span>
               <span className="text-[11px] font-bold text-purple-600 uppercase">Pending Prompts</span>

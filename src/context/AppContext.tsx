@@ -2,7 +2,11 @@ import React, { useEffect, useState, createContext, useContext } from 'react';
 import { api } from '../services/api';
 import { PeerDevice, NetworkStatus, TransferSessionInfo, IncomingRequestData, LogEntry } from '../types';
 
+export type AppRole = 'client' | 'host';
+
 interface AppContextType {
+  role: AppRole;
+  setRole: (role: AppRole) => void;
   networkStatus: NetworkStatus | null;
   devices: PeerDevice[];
   activeTransfers: TransferSessionInfo[];
@@ -19,6 +23,25 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [role, setRoleState] = useState<AppRole>(() => {
+    try {
+      const saved = localStorage.getItem('wiredrop_role');
+      if (saved === 'host' || saved === 'client') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'client';
+  });
+
+  const setRole = (nextRole: AppRole) => {
+    setRoleState(nextRole);
+    try {
+      localStorage.setItem('wiredrop_role', nextRole);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus | null>(null);
   const [devices, setDevices] = useState<PeerDevice[]>([]);
   const [activeTransfers, setActiveTransfers] = useState<TransferSessionInfo[]>([]);
@@ -239,6 +262,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
+        role,
+        setRole,
         networkStatus,
         devices,
         activeTransfers,
