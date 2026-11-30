@@ -206,28 +206,28 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           </button>
         </div>
 
-        {devices.length === 0 ? (
+        {onlinePeers.length === 0 ? (
           <div className="py-10 text-center bg-gradient-to-b from-[#F5F7FC] to-white rounded-2xl border-2 border-dashed border-[#E6EAF2]">
             <Monitor className="w-10 h-10 text-[#758096]/40 mx-auto mb-2" />
-            <p className="text-sm font-bold text-[#20263A]">No other WireDrop peers discovered yet</p>
+            <p className="text-sm font-bold text-[#20263A]">No Ethernet peers connected right now</p>
             <p className="text-xs text-[#758096] max-w-sm mx-auto mt-1">
-              Connect both PCs with an Ethernet cable and start WireDrop on both machines. They will detect each other automatically.
+              Connect both PCs with an Ethernet cable and start WireDrop on both machines. They will detect each other automatically over the cable.
             </p>
           </div>
         ) : (
           <div className="divide-y divide-[#E6EAF2]">
-            {devices.map((dev) => (
+            {onlinePeers.map((dev) => (
               <div key={dev.device_id} className="py-3.5 flex items-center justify-between hover:bg-[#F5F7FC]/70 px-3 rounded-2xl transition-all">
                 <div className="flex items-center gap-3.5">
-                  <div className={`w-3.5 h-3.5 rounded-full ${dev.is_online ? 'bg-[#22A06B] shadow-sm shadow-[#22A06B]/50 animate-pulse' : 'bg-slate-300'}`} />
+                  <div className="w-3.5 h-3.5 rounded-full bg-[#22A06B] shadow-sm shadow-[#22A06B]/50 animate-pulse" />
                   <div>
                     <p className="text-sm font-bold text-[#20263A]">{dev.device_name}</p>
                     <p className="text-xs font-mono text-[#758096]">{dev.last_known_ip}:{dev.transfer_port}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
-                  <span className="text-[11px] px-2.5 py-1 rounded-full bg-slate-100 text-[#758096] font-bold capitalize">
-                    {dev.paired_status}
+                  <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-bold">
+                    Ethernet Online
                   </span>
                   <button
                     onClick={() => onNavigate('send')}

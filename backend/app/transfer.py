@@ -85,7 +85,21 @@ class TransferEngine:
     # ================= RECEIVER SIDE =================
     async def _handle_client_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         peer_addr = writer.get_extra_info("peername")
+        peer_ip = peer_addr[0] if peer_addr else ""
         logger.info(f"Incoming TCP connection from {peer_addr}")
+
+        # Strictly enforce Ethernet-only peer connections (permit 127.0.0.1 for local automated tests)
+        if peer_ip and peer_ip != "127.0.0.1":
+            from app.network import is_ip_on_ethernet_subnet
+            if not is_ip_on_ethernet_subnet(peer_ip):
+                logger.warning(f"Rejected non-Ethernet / Wi-Fi TCP connection from {peer_ip}")
+                try:
+                    writer.close()
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                return
+
         transfer_id = None
         try:
             # 1. Read handshake / transfer request
@@ -467,10 +481,21 @@ class TransferEngine:
         reader, writer = None, None
         try:
             logger.info(f"Connecting to peer {peer_ip}:{peer_port} for transfer {transfer_id}...")
+            local_bind_addr = None
+            if peer_ip != "127.0.0.1":
+                from app.network import is_ip_on_ethernet_subnet
+                eth_match = is_ip_on_ethernet_subnet(peer_ip)
+                if not eth_match:
+                    raise ConnectionError(f"Ethernet cable not connected to {peer_ip} (Wi-Fi transfers are disabled). Plug in the LAN cable and ensure both PCs are on the same Ethernet subnet.")
+                local_bind_addr = (eth_match["ip_address"], 0)
+
             last_err = None
             for attempt in range(1, 4):
                 try:
-                    connect_coro = asyncio.open_connection(peer_ip, peer_port)
+                    if local_bind_addr:
+                        connect_coro = asyncio.open_connection(peer_ip, peer_port, local_addr=local_bind_addr)
+                    else:
+                        connect_coro = asyncio.open_connection(peer_ip, peer_port)
                     reader, writer = await asyncio.wait_for(connect_coro, timeout=8.0)
                     break
                 except (asyncio.TimeoutError, OSError) as ce:

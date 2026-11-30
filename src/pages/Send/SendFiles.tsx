@@ -240,14 +240,14 @@ export const SendFiles: React.FC<SendFilesProps> = ({ onNavigate }) => {
               Select Target Computer
             </h3>
 
-            {devices.length === 0 ? (
+            {devices.filter((d) => d.is_online).length === 0 ? (
               <div className="text-center py-8 text-xs text-[#758096] bg-[#F5F7FC] rounded-2xl p-4 shadow-inner">
-                No LAN computers detected.<br />
-                Connect the Ethernet cable to another PC and launch WireDrop.
+                No online Ethernet computers detected.<br />
+                Plug the Ethernet cable between both PCs and open WireDrop on both machines.
               </div>
             ) : (
               <div className="space-y-2.5">
-                {devices.map((dev) => (
+                {devices.filter((d) => d.is_online).map((dev) => (
                   <label
                     key={dev.device_id}
                     className={`flex items-center gap-3.5 p-3.5 rounded-2xl border cursor-pointer transition-all shadow-sm ${
@@ -264,8 +264,11 @@ export const SendFiles: React.FC<SendFilesProps> = ({ onNavigate }) => {
                       onChange={() => setSelectedDeviceId(dev.device_id)}
                       className="accent-[#0D9488] w-4 h-4"
                     />
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-[#20263A] truncate">{dev.device_name}</p>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-[#20263A] truncate">{dev.device_name}</p>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold">Online</span>
+                      </div>
                       <p className="text-[11px] font-mono text-[#758096] truncate">{dev.last_known_ip}</p>
                     </div>
                   </label>

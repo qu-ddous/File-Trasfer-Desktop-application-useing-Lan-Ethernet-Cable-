@@ -90,6 +90,17 @@ async def lifespan(app: FastAPI):
     init_db()
     settings = load_settings()
 
+    # Purge any stale peers cached over Wi-Fi so only physical Ethernet peers remain
+    try:
+        from app.network import is_ip_on_wifi_subnet
+        from app.database import delete_device as _purge_dev
+        for cached_dev in get_devices():
+            if is_ip_on_wifi_subnet(cached_dev.get("last_known_ip", "")):
+                logger.info(f"Purging stale Wi-Fi cached peer: {cached_dev.get('device_name')} ({cached_dev.get('last_known_ip')})")
+                _purge_dev(cached_dev["device_id"])
+    except Exception as pe:
+        logger.debug(f"Startup Wi-Fi cache check note: {pe}")
+
     logger.info(f"Initializing {APP_NAME} for device: {settings.device_name} ({settings.device_id})")
 
     # Start Transfer Engine
