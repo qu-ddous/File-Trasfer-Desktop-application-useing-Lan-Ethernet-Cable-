@@ -28,7 +28,7 @@ const AppContent: React.FC = () => {
 
   return (
     <div className="flex h-screen bg-[#F8FAFC] text-[#0F172A] relative">
-      <IncomingTransferModal />
+      <IncomingTransferModal onNavigate={setCurrentTab} />
       <Sidebar
         currentTab={currentTab}
         setTab={setCurrentTab}

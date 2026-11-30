@@ -6,7 +6,11 @@ import { useToast } from '../context/ToastContext';
 import { api } from '../services/api';
 import { formatBytes } from '../utils/formatters';
 
-export const IncomingTransferModal: React.FC = () => {
+interface IncomingTransferModalProps {
+  onNavigate?: (tab: string) => void;
+}
+
+export const IncomingTransferModal: React.FC<IncomingTransferModalProps> = ({ onNavigate }) => {
   const { incomingRequest, setIncomingRequest, refreshTransfers } = useApp();
   const { showToast } = useToast();
   const [savePath, setSavePath] = useState<string>('');
@@ -34,6 +38,7 @@ export const IncomingTransferModal: React.FC = () => {
       showToast('success', 'Receiving Files', `Accepting ${incomingRequest.total_items} item(s) from ${incomingRequest.sender_name}`);
       setIncomingRequest(null);
       await refreshTransfers();
+      onNavigate?.('transfers');
     } catch (e: any) {
       showToast('error', 'Accept Failed', e.message || 'Could not accept transfer');
       console.error("Accept failed", e);

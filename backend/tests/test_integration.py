@@ -49,10 +49,15 @@ async def test_full_peer_transfer_loop():
         await engine_b.start()
 
         # Setup Sender Engine (PC-A) on port 52530
+        sender_events = []
+        async def on_a_event(event):
+            sender_events.append(event)
+
         engine_a = TransferEngine(
             device_id="pc-a-uuid",
             device_name="Computer-A",
-            port=52530
+            port=52530,
+            broadcast_event_cb=on_a_event
         )
         await engine_a.start()
 
@@ -65,11 +70,32 @@ async def test_full_peer_transfer_loop():
             file_paths=[file1, sub_folder]
         )
 
-        # Wait for transfer completion
+        # Wait for transfer completion on both sides
         for _ in range(30):
             await asyncio.sleep(0.2)
-            if any(e.get("event") == "transfer_completed" for e in received_events):
+            if (
+                any(e.get("event") == "transfer_completed" for e in received_events)
+                and any(e.get("event") == "transfer_completed" for e in sender_events)
+            ):
                 break
+
+        # Verify BOTH sender and receiver emitted real-time started & progress events
+        assert any(
+            e.get("event") == "transfer_started" and e["data"].get("direction") == "receive"
+            for e in received_events
+        ), "Receiver must emit transfer_started with direction=receive"
+        assert any(
+            e.get("event") == "transfer_progress" and e["data"].get("transferred_bytes", 0) > 0
+            for e in received_events
+        ), "Receiver must emit transfer_progress events even for fast files"
+        assert any(
+            e.get("event") == "transfer_started" and e["data"].get("direction") == "send"
+            for e in sender_events
+        ), "Sender must emit transfer_started with direction=send"
+        assert any(
+            e.get("event") == "transfer_progress" and e["data"].get("transferred_bytes", 0) > 0
+            for e in sender_events
+        ), "Sender must emit transfer_progress events"
 
         # Verification: Check that files landed intact in dst_dir
         received_doc = os.path.join(dst_dir, "document.txt")

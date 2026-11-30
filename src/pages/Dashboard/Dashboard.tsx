@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { 
   Send, 
   Download, 
@@ -13,20 +13,52 @@ import {
   Radio, 
   ChevronRight, 
   Cpu,
-  Share2
+  Share2,
+  AlertTriangle,
+  Wrench,
+  X
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { formatSpeed } from '../../utils/formatters';
+import { useToast } from '../../context/ToastContext';
+import { api } from '../../services/api';
+import { formatBytes, formatSpeed } from '../../utils/formatters';
 
 interface DashboardProps {
   onNavigate: (tab: string) => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
-  const { networkStatus, devices, activeTransfers } = useApp();
+  const { networkStatus, devices, activeTransfers, refreshNetwork, refreshDevices, refreshTransfers } = useApp();
+  const { showToast } = useToast();
+  const [isConfiguringIp, setIsConfiguringIp] = useState(false);
   const activeTransfer = activeTransfers.length > 0 ? activeTransfers[0] : null;
   const onlinePeers = devices.filter(d => d.is_online);
   const isPeerConnected = onlinePeers.length > 0;
+  const mismatchedPeer = networkStatus?.mismatched_peers && networkStatus.mismatched_peers.length > 0 ? networkStatus.mismatched_peers[0] : null;
+  const showStaticIpWarning = Boolean(
+    networkStatus?.is_connected &&
+    !isPeerConnected &&
+    (mismatchedPeer || networkStatus?.dhcp_enabled === false)
+  );
+
+  const handleEnableAutoIp = async () => {
+    setIsConfiguringIp(true);
+    try {
+      const mode = mismatchedPeer && !mismatchedPeer.ip_address.startsWith('169.254.') ? 'match_ip' : 'dhcp';
+      const res = await api.configureEthernet(mode, mismatchedPeer?.ip_address);
+      if (res?.status === 'ok') {
+        showToast('success', 'Ethernet IP Configured', res.message || 'Auto-IP enabled! Searching for peer...');
+      } else {
+        showToast('error', 'IP Configuration Failed', res?.message || 'Could not update Ethernet IP.');
+      }
+      await refreshNetwork();
+      await refreshDevices();
+    } catch (e: any) {
+      showToast('error', 'IP Configuration Error', e?.message || 'Failed to configure Ethernet IP');
+    } finally {
+      setIsConfiguringIp(false);
+    }
+  };
 
   return (
     <div className="space-y-6 pb-8">
@@ -186,6 +218,101 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           </div>
         </div>
       </div>
+
+      {/* Ethernet Static IP / Subnet Mismatch Auto-Fix Banner */}
+      {showStaticIpWarning && (
+        <div className="rounded-3xl border border-amber-300 bg-amber-50 p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-10 h-10 rounded-2xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-amber-950">
+                {mismatchedPeer
+                  ? `Ethernet Peer Detected on Different IP (${mismatchedPeer.device_name}: ${mismatchedPeer.ip_address})`
+                  : `Static Ethernet IP Blocking Auto-Connect (${networkStatus?.local_ip})`}
+              </h3>
+              <p className="text-xs text-amber-900 mt-1 font-medium">
+                {mismatchedPeer
+                  ? `Cable is linked! Your Ethernet IP is ${networkStatus?.local_ip} while peer PC is ${mismatchedPeer.ip_address}. Click below to auto-match IPs for direct cable transfer.`
+                  : `Your Ethernet port has a manual IP (${networkStatus?.local_ip}) with DHCP disabled, preventing automatic plug-and-play connection with PCs using 169.254.x.x.`}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={handleEnableAutoIp}
+            disabled={isConfiguringIp}
+            className="px-5 py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-2 shrink-0 cursor-pointer shadow-md"
+          >
+            <Wrench className="w-4 h-4" />
+            <span>{isConfiguringIp ? 'Configuring Ethernet...' : 'Enable Auto-IP (Plug & Play)'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Live Transfer Progress Panel (Sender & Receiver) */}
+      {activeTransfers.length > 0 && (
+        <div className="bg-white rounded-3xl border-2 border-indigo-500/25 p-6 shadow-md space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-[#20263A] text-base flex items-center gap-2">
+              <Activity className="w-4 h-4 text-emerald-600 animate-pulse" />
+              Live File Transfer Progress
+            </h3>
+            <button
+              onClick={() => onNavigate('transfers')}
+              className="flex items-center gap-1 text-xs font-bold text-[#3157D5] hover:text-[#2545B8] cursor-pointer"
+            >
+              <span>Full Monitor</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="space-y-3">
+            {activeTransfers.map((t) => {
+              const percent = t.total_bytes > 0 ? Math.min(100, Math.round((t.transferred_bytes / t.total_bytes) * 100)) : 0;
+              const isSend = t.direction === 'send';
+              return (
+                <div key={t.transfer_id} className="p-4 rounded-2xl bg-[#F8FAFC] border border-[#E6EAF2] space-y-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0 ${isSend ? 'bg-indigo-600' : 'bg-emerald-600'}`}>
+                        {isSend ? <ArrowUpRight className="w-4 h-4" /> : <ArrowDownLeft className="w-4 h-4" />}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[#20263A] truncate">
+                          {isSend ? 'Sending to' : 'Receiving from'} {t.peer_name}
+                          {t.current_item ? ` — ${t.current_item}` : ''}
+                        </p>
+                        <p className="text-[11px] font-mono text-[#758096]">
+                          {formatBytes(t.transferred_bytes)} / {formatBytes(t.total_bytes)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono font-bold text-[11px]">
+                        {formatSpeed(t.current_speed || 0)}
+                      </span>
+                      <span className="text-sm font-black text-indigo-700">{percent}%</span>
+                      <button
+                        onClick={() => api.cancelTransfer(t.transfer_id).then(refreshTransfers)}
+                        title="Cancel transfer"
+                        className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="w-full bg-white rounded-full h-2.5 overflow-hidden border border-[#E6EAF2]">
+                    <div
+                      className={`h-full transition-all duration-200 rounded-full ${isSend ? 'bg-gradient-to-r from-indigo-600 to-blue-500' : 'bg-gradient-to-r from-emerald-600 to-teal-500'}`}
+                      style={{ width: `${percent}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Discovered LAN Peers Table */}
       <div className="bg-white rounded-3xl border border-[#E6EAF2] p-6 shadow-sm">

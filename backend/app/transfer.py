@@ -224,7 +224,21 @@ class TransferEngine:
             update_transfer_status(transfer_id, "transferring")
             writer.write(encode_message({"status": "accepted"}))
             await writer.drain()
-            await self._emit_event("transfer_started", {"transfer_id": transfer_id})
+            first_item = items[0]["relative_path"] if items else ""
+            session.current_item = first_item
+            await self._emit_event("transfer_started", {
+                "transfer_id": transfer_id,
+                "direction": "receive",
+                "peer_id": sender_id,
+                "peer_name": sender_name,
+                "total_bytes": total_bytes,
+                "transferred_bytes": 0,
+                "current_speed": 0.0,
+                "current_item": first_item,
+                "items_count": len(items),
+                "save_path": save_path,
+                "status": "transferring"
+            })
 
             # Receive all items
             os.makedirs(save_path, exist_ok=True)
@@ -247,6 +261,7 @@ class TransferEngine:
 
                 os.makedirs(os.path.dirname(target_full_path), exist_ok=True)
                 temp_file_path = target_full_path + ".part"
+                session.current_item = rel_path
 
                 writer.write(encode_message({"status": "item_ready", "item_index": item_idx}))
                 await writer.drain()
@@ -268,24 +283,47 @@ class TransferEngine:
                         session.transferred_bytes += chunk_len
                         bytes_since_last += chunk_len
 
-                        # Emit real progress
+                        # Emit real-time smooth progress (~every 200ms)
                         now = time.time()
-                        if now - last_speed_time >= 0.5:
-                            speed = bytes_since_last / (now - last_speed_time)
+                        elapsed = now - last_speed_time
+                        if elapsed >= 0.2:
+                            speed = bytes_since_last / elapsed
                             last_speed_time = now
                             bytes_since_last = 0
                             session.current_speed = speed
                             session.current_item = rel_path
                             await self._emit_event("transfer_progress", {
                                 "transfer_id": transfer_id,
+                                "direction": "receive",
+                                "peer_id": sender_id,
+                                "peer_name": sender_name,
                                 "transferred_bytes": session.transferred_bytes,
                                 "total_bytes": session.total_bytes,
                                 "current_speed": speed,
                                 "current_item": rel_path
                             })
 
-                # Checksum verification
-                actual_sha = calculate_sha256(temp_file_path)
+                # Flush a progress snapshot at the end of each file (handles fast sub-200ms files too)
+                now = time.time()
+                elapsed = max(now - last_speed_time, 0.001)
+                if bytes_since_last > 0:
+                    speed = bytes_since_last / elapsed
+                    session.current_speed = speed
+                    last_speed_time = now
+                    bytes_since_last = 0
+                await self._emit_event("transfer_progress", {
+                    "transfer_id": transfer_id,
+                    "direction": "receive",
+                    "peer_id": sender_id,
+                    "peer_name": sender_name,
+                    "transferred_bytes": session.transferred_bytes,
+                    "total_bytes": session.total_bytes,
+                    "current_speed": session.current_speed,
+                    "current_item": rel_path
+                })
+
+                # Checksum verification in thread pool so WebSocket/API never freezes
+                actual_sha = await asyncio.to_thread(calculate_sha256, temp_file_path)
                 if expected_sha and actual_sha.lower() != expected_sha.lower():
                     if os.path.exists(temp_file_path):
                         os.remove(temp_file_path)
@@ -427,7 +465,7 @@ class TransferEngine:
                             rel = os.path.normpath(os.path.join(base_dir_name, rel_to_base, f)).replace("\\", "/")
                             f_size = os.path.getsize(full_f)
                             total_bytes += f_size
-                            f_sha = calculate_sha256(full_f)
+                            f_sha = await asyncio.to_thread(calculate_sha256, full_f)
                             items.append({
                                 "source_path": full_f,
                                 "relative_path": rel,
@@ -439,7 +477,7 @@ class TransferEngine:
                     fname = os.path.basename(path_obj)
                     f_size = os.path.getsize(path_obj)
                     total_bytes += f_size
-                    f_sha = calculate_sha256(path_obj)
+                    f_sha = await asyncio.to_thread(calculate_sha256, path_obj)
                     items.append({
                         "source_path": path_obj,
                         "relative_path": fname,
@@ -542,7 +580,20 @@ class TransferEngine:
 
             session.status = "transferring"
             update_transfer_status(transfer_id, "transferring")
-            await self._emit_event("transfer_started", {"transfer_id": transfer_id})
+            first_item = items[0]["relative_path"] if items else ""
+            session.current_item = first_item
+            await self._emit_event("transfer_started", {
+                "transfer_id": transfer_id,
+                "direction": "send",
+                "peer_id": session.peer_id,
+                "peer_name": session.peer_name,
+                "total_bytes": session.total_bytes,
+                "transferred_bytes": 0,
+                "current_speed": 0.0,
+                "current_item": first_item,
+                "items_count": len(items),
+                "status": "transferring"
+            })
 
             chunk_size = load_settings().chunk_size
             last_speed_time = time.time()
@@ -561,6 +612,7 @@ class TransferEngine:
                 if item["is_directory"]:
                     continue
 
+                session.current_item = item["relative_path"]
                 # Stream file chunks
                 with open(item["source_path"], "rb") as f_in:
                     while True:
@@ -580,19 +632,40 @@ class TransferEngine:
                         bytes_since_last += len(chunk)
 
                         now = time.time()
-                        if now - last_speed_time >= 0.5:
-                            speed = bytes_since_last / (now - last_speed_time)
+                        elapsed = now - last_speed_time
+                        if elapsed >= 0.2:
+                            speed = bytes_since_last / elapsed
                             last_speed_time = now
                             bytes_since_last = 0
                             session.current_speed = speed
                             session.current_item = item["relative_path"]
                             await self._emit_event("transfer_progress", {
                                 "transfer_id": transfer_id,
+                                "direction": "send",
+                                "peer_id": session.peer_id,
+                                "peer_name": session.peer_name,
                                 "transferred_bytes": session.transferred_bytes,
                                 "total_bytes": session.total_bytes,
                                 "current_speed": speed,
                                 "current_item": item["relative_path"]
                             })
+
+                now = time.time()
+                elapsed = max(now - last_speed_time, 0.001)
+                if bytes_since_last > 0:
+                    session.current_speed = bytes_since_last / elapsed
+                    last_speed_time = now
+                    bytes_since_last = 0
+                await self._emit_event("transfer_progress", {
+                    "transfer_id": transfer_id,
+                    "direction": "send",
+                    "peer_id": session.peer_id,
+                    "peer_name": session.peer_name,
+                    "transferred_bytes": session.transferred_bytes,
+                    "total_bytes": session.total_bytes,
+                    "current_speed": session.current_speed,
+                    "current_item": item["relative_path"]
+                })
 
                 # Await verification acknowledgement from receiver
                 verify_ack = await read_message(reader)

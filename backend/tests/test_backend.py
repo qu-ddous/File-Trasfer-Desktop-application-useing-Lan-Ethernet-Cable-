@@ -61,6 +61,54 @@ def test_database_and_settings():
 def test_network_detection():
     ifaces = get_network_interfaces()
     assert isinstance(ifaces, list)
+    for iface in ifaces:
+        if "*" in iface["interface_name"] or "wi-fi" in iface["interface_name"].lower():
+            assert iface["is_ethernet"] is False
     best = get_best_lan_ip()
     assert "ip_address" in best
     assert "is_up" in best
+
+
+def test_discovery_wifi_vs_ethernet_mismatch(monkeypatch):
+    import json
+    from app import discovery as disc_mod
+    from app.discovery import DiscoveryEngine
+
+    fake_eth = [{
+        "interface_name": "Ethernet",
+        "ip_address": "192.168.123.2",
+        "netmask": "255.255.255.0",
+        "broadcast": "192.168.123.255",
+        "mac_address": "00-11-22-33-44-55",
+        "is_up": True,
+        "speed_mbps": 1000,
+        "is_ethernet": True,
+        "is_wifi": False,
+        "is_loopback": False,
+        "dhcp_enabled": False
+    }]
+    monkeypatch.setattr(disc_mod, "get_active_ethernet_interfaces", lambda: fake_eth)
+    monkeypatch.setattr(disc_mod, "is_ip_on_non_ethernet_subnet", lambda ip: ip.startswith("10.10.28."))
+    monkeypatch.setattr(disc_mod, "is_ip_on_ethernet_subnet", lambda ip: fake_eth[0] if ip.startswith("192.168.123.") else None)
+    monkeypatch.setattr(DiscoveryEngine, "_send_via_ethernet", lambda *args, **kwargs: None)
+
+    init_db()
+    eng = DiscoveryEngine("local-id", "LocalPC", 52521, 52520)
+
+    # 1. Wi-Fi beacon must be completely ignored (neither peer nor mismatch)
+    eng._handle_datagram(
+        json.dumps({"magic": "WIREDROP", "version": "1.0", "type": "BEACON", "device_id": "wifi-pc", "device_name": "WifiPC", "transfer_port": 52521}).encode(),
+        ("10.10.28.81", 52520)
+    )
+    assert eng.get_online_peers() == []
+    assert eng.get_mismatched_peers() == []
+
+    # 2. Cable APIPA peer on different subnet (169.254.80.219 vs static 192.168.123.2) is tracked in mismatched_peers
+    eng._handle_datagram(
+        json.dumps({"magic": "WIREDROP", "version": "1.0", "type": "BEACON", "device_id": "cable-pc", "device_name": "CablePC", "transfer_port": 52521}).encode(),
+        ("169.254.80.219", 52520)
+    )
+    assert eng.get_online_peers() == []
+    mismatches = eng.get_mismatched_peers()
+    assert len(mismatches) == 1
+    assert mismatches[0]["ip_address"] == "169.254.80.219"

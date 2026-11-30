@@ -7,7 +7,9 @@ from typing import Dict, Any, Callable, List, Optional
 from app.database import upsert_device
 from app.network import (
     get_active_ethernet_interfaces,
+    get_ethernet_arp_neighbors,
     is_ip_on_ethernet_subnet,
+    is_ip_on_non_ethernet_subnet,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,7 @@ class DiscoveryEngine:
 
         self.running = False
         self.known_peers: Dict[str, Dict[str, Any]] = {}  # device_id -> details
+        self.mismatched_peers: Dict[str, Dict[str, Any]] = {}  # Ethernet cable peers on different subnet
         self.blocked_device_ids: set = set()
         self._listener_task: Optional[asyncio.Task] = None
         self._beacon_task: Optional[asyncio.Task] = None
@@ -133,15 +136,49 @@ class DiscoveryEngine:
 
             ip = addr[0]
 
-            # STRICT ETHERNET GUARD: Reject any packet coming over Wi-Fi, Virtual, or unplugged links!
-            eth_iface = is_ip_on_ethernet_subnet(ip)
-            if not eth_iface:
+            eth_ifaces = get_active_ethernet_interfaces()
+            if not eth_ifaces:
+                return
+
+            # STRICT ETHERNET GUARD: Reject packets coming from Wi-Fi, Wi-Fi Direct, Virtual, or Loopback
+            if is_ip_on_non_ethernet_subnet(ip):
                 logger.debug(f"Ignored non-Ethernet / Wi-Fi discovery packet from {ip}")
                 return
 
-            # Reject packets claiming to come from our own local Ethernet IP
-            if ip == eth_iface["ip_address"]:
+            local_eth_ips = {e["ip_address"] for e in eth_ifaces}
+            if ip in local_eth_ips:
                 return
+
+            msg_type = msg.get("type")
+            eth_iface = is_ip_on_ethernet_subnet(ip)
+            if not eth_iface:
+                # Physical Ethernet cable IS plugged in & packet isn't from Wi-Fi, but IP subnets mismatch
+                # (e.g. peer is 169.254.80.219 APIPA while local Ethernet is static 192.168.123.2).
+                primary_eth = eth_ifaces[0]
+                self.mismatched_peers[peer_id] = {
+                    "device_id": peer_id,
+                    "device_name": msg.get("device_name", "LAN PC"),
+                    "ip_address": ip,
+                    "local_ethernet_ip": primary_eth["ip_address"],
+                    "interface_name": primary_eth["interface_name"],
+                    "local_dhcp_enabled": primary_eth.get("dhcp_enabled"),
+                    "last_seen": time.time()
+                }
+                if msg_type in ("PING", "BEACON"):
+                    pong = json.dumps({
+                        "magic": "WIREDROP",
+                        "version": "1.0",
+                        "type": "PONG",
+                        "device_id": self.device_id,
+                        "device_name": self.device_name,
+                        "transfer_port": self.transfer_port,
+                        "os": "Windows",
+                        "timestamp": time.time()
+                    }).encode("utf-8")
+                    self._send_via_ethernet(primary_eth["ip_address"], pong, "255.255.255.255")
+                return
+
+            self.mismatched_peers.pop(peer_id, None)
 
             peer_data = {
                 "device_id": peer_id,
@@ -163,7 +200,6 @@ class DiscoveryEngine:
                 asyncio.create_task(self.on_device_discovered(peer_data))
 
             # Reply with PONG bound directly to the matching physical Ethernet adapter
-            msg_type = msg.get("type")
             if msg_type in ("PING", "BEACON"):
                 pong = json.dumps({
                     "magic": "WIREDROP",
@@ -190,6 +226,7 @@ class DiscoveryEngine:
                 if not eth_ifaces:
                     for pid in list(self.known_peers.keys()):
                         self._drop_peer_now(pid)
+                    self.mismatched_peers.clear()
                     await asyncio.sleep(1.5)
                     continue
 
@@ -241,10 +278,14 @@ class DiscoveryEngine:
                 except Exception:
                     pass
 
-                # Fast TCP Ping probe on Ethernet subnet (.1-.5) & Ethernet saved IPs if no peers online yet
+                # Fast TCP Ping probe on Ethernet ARP neighbors + (.1-.5) & Ethernet saved IPs if no peers online yet
                 if not self.known_peers and eth_ifaces:
                     probe_targets = set(ethernet_saved_ips)
                     for eth in eth_ifaces:
+                        arp_peers = await asyncio.to_thread(get_ethernet_arp_neighbors, eth["ip_address"])
+                        for ap in arp_peers:
+                            if ap not in local_ips:
+                                probe_targets.add(ap)
                         parts = eth["ip_address"].split(".")
                         if len(parts) == 4 and not eth["ip_address"].startswith("169.254."):
                             prefix = f"{parts[0]}.{parts[1]}.{parts[2]}"
@@ -316,10 +357,22 @@ class DiscoveryEngine:
                 if now - info["last_seen"] > timeout or not is_ip_on_ethernet_subnet(info.get("ip_address", "")):
                     self._drop_peer_now(peer_id)
 
+            eth_up = bool(get_active_ethernet_interfaces())
+            for mid, minfo in list(self.mismatched_peers.items()):
+                if (
+                    not eth_up
+                    or now - minfo.get("last_seen", 0) > 8.0
+                    or is_ip_on_ethernet_subnet(minfo.get("ip_address", ""))
+                ):
+                    self.mismatched_peers.pop(mid, None)
+
             await asyncio.sleep(2.0)
 
     def get_online_peers(self) -> List[Dict[str, Any]]:
         return list(self.known_peers.values())
+
+    def get_mismatched_peers(self) -> List[Dict[str, Any]]:
+        return list(self.mismatched_peers.values())
 
     def remove_peer(self, device_id: str):
         self.blocked_device_ids.add(device_id)
@@ -376,13 +429,40 @@ class DiscoveryEngine:
         from app.protocol import encode_message, read_message
         ip = ip.strip()
 
-        eth_match = is_ip_on_ethernet_subnet(ip)
-        if not eth_match:
+        eth_ifaces = get_active_ethernet_interfaces()
+        if is_ip_on_non_ethernet_subnet(ip):
             return {
                 "status": "error",
+                "error_code": "wifi_blocked",
                 "target": ip,
                 "online": False,
-                "message": f"IP {ip} is not on an active Ethernet cable subnet. Connect the Ethernet cable and ensure both PCs share the same subnet (e.g. 169.254.x.x or 192.168.123.x)."
+                "message": f"IP {ip} is on Wi-Fi or a virtual adapter. WireDrop only transfers over an Ethernet cable."
+            }
+
+        if not eth_ifaces:
+            return {
+                "status": "error",
+                "error_code": "cable_unplugged",
+                "target": ip,
+                "online": False,
+                "message": "Ethernet cable appears unplugged. Connect the LAN cable between both PCs first."
+            }
+
+        eth_match = is_ip_on_ethernet_subnet(ip)
+        if not eth_match:
+            primary_eth = eth_ifaces[0]
+            return {
+                "status": "subnet_mismatch",
+                "error_code": "subnet_mismatch",
+                "target": ip,
+                "local_ip": primary_eth["ip_address"],
+                "local_dhcp": primary_eth.get("dhcp_enabled"),
+                "suggested_mode": "dhcp" if ip.startswith("169.254.") else "match_ip",
+                "online": False,
+                "message": (
+                    f"Ethernet IP mismatch: This PC is on {primary_eth['ip_address']}, while target PC is {ip}. "
+                    "Click 'Auto-Fix Ethernet IP' to align subnets automatically."
+                )
             }
 
         existing_devices = get_devices()

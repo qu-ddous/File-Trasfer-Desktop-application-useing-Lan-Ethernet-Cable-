@@ -135,16 +135,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   `${msg.data.sender_name} wants to send ${msg.data.total_items} item(s)`
                 );
               }
-            } else if (
-              msg.event === 'incoming_transfer_started' || 
-              msg.event === 'transfer_started' || 
-              msg.event === 'transfer_progress' || 
-              msg.event === 'transfer_completed'
-            ) {
-              refreshTransfers();
-              if (msg.event === 'incoming_transfer_started' || msg.event === 'transfer_completed') {
+            } else if (msg.event === 'incoming_transfer_started' || msg.event === 'transfer_started') {
+              const d = msg.data || {};
+              if (d.transfer_id && d.direction) {
+                setActiveTransfers((prev) => {
+                  const idx = prev.findIndex((t) => t.transfer_id === d.transfer_id);
+                  const nextItem: TransferSessionInfo = {
+                    transfer_id: d.transfer_id,
+                    direction: d.direction,
+                    peer_id: d.peer_id || '',
+                    peer_name: d.peer_name || 'Peer',
+                    total_bytes: d.total_bytes || 0,
+                    transferred_bytes: d.transferred_bytes || 0,
+                    current_speed: d.current_speed || 0,
+                    current_item: d.current_item || '',
+                    save_path: d.save_path || '',
+                    status: 'transferring',
+                    items_count: d.items_count || d.total_items || 1
+                  };
+                  if (idx >= 0) {
+                    const copy = [...prev];
+                    copy[idx] = { ...copy[idx], ...nextItem };
+                    return copy;
+                  }
+                  return [nextItem, ...prev];
+                });
+              }
+              if (msg.event === 'incoming_transfer_started') {
                 setIncomingRequest(null);
               }
+              refreshTransfers();
+            } else if (msg.event === 'transfer_progress') {
+              const d = msg.data || {};
+              if (d.transfer_id) {
+                let matched = false;
+                setActiveTransfers((prev) => {
+                  const idx = prev.findIndex((t) => t.transfer_id === d.transfer_id);
+                  if (idx === -1) return prev;
+                  matched = true;
+                  const copy = [...prev];
+                  copy[idx] = {
+                    ...copy[idx],
+                    status: 'transferring',
+                    transferred_bytes: d.transferred_bytes ?? copy[idx].transferred_bytes,
+                    total_bytes: d.total_bytes ?? copy[idx].total_bytes,
+                    current_speed: d.current_speed ?? copy[idx].current_speed,
+                    current_item: d.current_item ?? copy[idx].current_item
+                  };
+                  return copy;
+                });
+                if (!matched) refreshTransfers();
+              }
+            } else if (
+              msg.event === 'transfer_completed' ||
+              msg.event === 'transfer_failed' ||
+              msg.event === 'transfer_cancelled'
+            ) {
+              if (msg.event === 'transfer_completed') {
+                setIncomingRequest(null);
+              }
+              refreshTransfers();
             } else if (msg.event === 'transfer_rejected') {
               setIncomingRequest(null);
               refreshTransfers();

@@ -18,11 +18,46 @@ import { api } from '../../services/api';
 import { useToast } from '../../context/ToastContext';
 
 export const Devices: React.FC = () => {
-  const { devices, refreshDevices, networkStatus } = useApp();
+  const { devices, refreshDevices, refreshNetwork, networkStatus } = useApp();
   const { showToast } = useToast();
   const [manualIp, setManualIp] = useState('');
   const [isConnecting, setIsConnecting] = useState(false);
+  const [isFixingIp, setIsFixingIp] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [mismatchAction, setMismatchAction] = useState<{ targetIp: string; suggestedMode: 'dhcp' | 'match_ip'; message: string } | null>(null);
+
+  const onlinePeersCount = devices.filter(d => d.is_online).length;
+  const autoMismatchPeer = networkStatus?.mismatched_peers && networkStatus.mismatched_peers.length > 0 ? networkStatus.mismatched_peers[0] : null;
+
+  const handleAutoMatchIp = async (targetIp: string, mode: 'dhcp' | 'match_ip') => {
+    setIsFixingIp(true);
+    try {
+      const cfgRes = await api.configureEthernet(mode, targetIp);
+      if (cfgRes?.status === 'ok') {
+        showToast('success', 'Ethernet IP Aligned', cfgRes.message || 'Ethernet IP updated. Connecting...');
+        await refreshNetwork();
+        const connRes = await api.connectManual(targetIp);
+        const result = connRes?.result || connRes;
+        await refreshDevices();
+        if (result?.online) {
+          setMismatchAction(null);
+          setManualIp('');
+          showToast('success', 'Device Connected', `${targetIp} is now ONLINE!`);
+          setFeedback(`✓ Auto-configured Ethernet and connected to ${result.device_name || targetIp}!`);
+        } else {
+          setMismatchAction(null);
+          setFeedback(result?.message || 'Ethernet IP updated. Waiting 2-5s for peer discovery...');
+        }
+      } else {
+        showToast('error', 'Auto-Fix Failed', cfgRes?.message || 'Could not update Ethernet IP.');
+        setFeedback(cfgRes?.message || 'Administrator permission required to change Ethernet IP.');
+      }
+    } catch (e: any) {
+      showToast('error', 'Auto-Fix Error', e?.message || 'Failed to update Ethernet IP');
+    } finally {
+      setIsFixingIp(false);
+    }
+  };
 
   const handleManualConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,20 +65,31 @@ export const Devices: React.FC = () => {
     const ip = manualIp.trim();
     setIsConnecting(true);
     setFeedback(null);
+    setMismatchAction(null);
     try {
       const res = await api.connectManual(ip);
+      const result = res?.result || res;
       await refreshDevices();
-      setManualIp('');
-      if (res && res.online) {
-        showToast('success', 'Device Connected', `${ip} is ONLINE and ready for Gigabit transfer!`);
-        setFeedback(`✓ Connected! ${ip} is ONLINE and ready for Gigabit transfer.`);
+      if (result?.status === 'connected' || result?.online) {
+        setManualIp('');
+        showToast('success', 'Device Connected', result.message || `${ip} is ONLINE via Ethernet!`);
+        setFeedback(`✓ Connected! ${result.device_name || ip} (${ip}) is ONLINE over Ethernet.`);
+      } else if (result?.status === 'subnet_mismatch') {
+        const mode = result.suggested_mode === 'match_ip' ? 'match_ip' : 'dhcp';
+        setMismatchAction({ targetIp: ip, suggestedMode: mode, message: result.message });
+        showToast('warning', 'Ethernet IP Mismatch', result.message);
+        setFeedback(result.message);
+      } else if (result?.status === 'error') {
+        showToast('error', 'Cannot Connect', result.message || `Could not reach ${ip}`);
+        setFeedback(result.message || `Failed to connect to ${ip}`);
       } else {
-        showToast('info', 'Device Saved', `${ip} added to saved devices list.`);
-        setFeedback(`✓ Saved! ${ip} has been added to your devices list and will stay saved permanently. Continual LAN beaconing active.`);
+        setManualIp('');
+        showToast('info', 'Device Saved', result?.message || `${ip} added to saved Ethernet devices.`);
+        setFeedback(result?.message || `Saved ${ip}. Waiting for peer on Ethernet.`);
       }
     } catch (e: any) {
       showToast('error', 'Connection Error', e.message);
-      setFeedback(`IP Saved to list. Note: ${e.message}`);
+      setFeedback(`Connection error: ${e.message}`);
       await refreshDevices();
     } finally {
       setIsConnecting(false);
@@ -54,13 +100,19 @@ export const Devices: React.FC = () => {
     setIsConnecting(true);
     try {
       const res = await api.connectManual(ip);
+      const result = res?.result || res;
       await refreshDevices();
-      if (res && res.online) {
+      if (result?.online || result?.status === 'connected') {
         showToast('success', 'Ping Successful', `Device at ${ip} answered on port 52521.`);
         setFeedback(`✓ Device ${ip} is ONLINE!`);
+      } else if (result?.status === 'subnet_mismatch') {
+        const mode = result.suggested_mode === 'match_ip' ? 'match_ip' : 'dhcp';
+        setMismatchAction({ targetIp: ip, suggestedMode: mode, message: result.message });
+        showToast('warning', 'Subnet Mismatch', result.message);
+        setFeedback(result.message);
       } else {
-        showToast('warning', 'Ping Timeout', `No response from ${ip}. Check if WireDrop is running.`);
-        setFeedback(`Ping sent to ${ip}. Waiting for response...`);
+        showToast('warning', 'Ping Timeout', result?.message || `No response from ${ip}. Check if WireDrop is running.`);
+        setFeedback(result?.message || `Ping sent to ${ip}. Waiting for response...`);
       }
     } catch (e: any) {
       showToast('error', 'Ping Failed', e.message);
@@ -133,6 +185,42 @@ export const Devices: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {(mismatchAction || (networkStatus?.is_connected && onlinePeersCount === 0 && (autoMismatchPeer || networkStatus?.dhcp_enabled === false))) && (
+        <div className="p-5 rounded-3xl bg-amber-50 border border-amber-300 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 shrink-0 text-amber-600 mt-0.5" />
+            <div className="text-xs text-amber-950 space-y-1">
+              <p className="font-extrabold text-sm">
+                {mismatchAction
+                  ? `Subnet Mismatch with ${mismatchAction.targetIp}`
+                  : autoMismatchPeer
+                  ? `Found Ethernet Peer on Different Subnet (${autoMismatchPeer.device_name}: ${autoMismatchPeer.ip_address})`
+                  : `Ethernet Static IP Detected (${networkStatus?.local_ip})`}
+              </p>
+              <p className="font-medium text-amber-900">
+                {mismatchAction
+                  ? mismatchAction.message
+                  : autoMismatchPeer
+                  ? `Your PC is ${networkStatus?.local_ip} while peer is ${autoMismatchPeer.ip_address}. Switch Ethernet to Auto-IP so both connect automatically.`
+                  : `Ethernet is locked to static IP (${networkStatus?.local_ip}) with DHCP off. Enable Auto-IP (Plug & Play) so automatic discovery works across direct cables.`}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() =>
+              handleAutoMatchIp(
+                mismatchAction?.targetIp || autoMismatchPeer?.ip_address || '',
+                mismatchAction?.suggestedMode || (autoMismatchPeer && !autoMismatchPeer.ip_address.startsWith('169.254.') ? 'match_ip' : 'dhcp')
+              )
+            }
+            disabled={isFixingIp}
+            className="px-5 py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold shrink-0 cursor-pointer shadow-md"
+          >
+            {isFixingIp ? 'Configuring IP...' : 'Auto-Match Ethernet IP & Connect'}
+          </button>
+        </div>
+      )}
 
       {feedback && (
         <div className="p-4 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-3 text-xs font-bold text-indigo-900 shadow-sm">

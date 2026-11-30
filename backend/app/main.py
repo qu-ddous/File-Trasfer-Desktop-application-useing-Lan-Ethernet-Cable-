@@ -28,7 +28,7 @@ from app.database import (
     get_transfer_details,
     clear_history
 )
-from app.network import get_network_interfaces, get_best_lan_ip
+from app.network import get_network_interfaces, get_best_lan_ip, configure_ethernet_ipv4
 from app.discovery import DiscoveryEngine
 from app.transfer import TransferEngine
 
@@ -190,6 +190,10 @@ class DiagnosticPingRequest(BaseModel):
     ip: str
     port: Optional[int] = DEFAULT_TRANSFER_PORT
 
+class ConfigureEthernetRequest(BaseModel):
+    mode: str = "dhcp"
+    target_ip: Optional[str] = None
+
 # ----------------- Endpoints -----------------
 
 @app.get("/api/logs")
@@ -283,6 +287,7 @@ async def list_interfaces():
 async def network_status():
     best = get_best_lan_ip()
     online_peers = discovery_engine.get_online_peers() if discovery_engine else []
+    mismatched_peers = discovery_engine.get_mismatched_peers() if discovery_engine else []
     active_count = len(transfer_engine.active_transfers) if transfer_engine else 0
     return {
         "is_connected": best["is_up"] if best else False,
@@ -290,9 +295,19 @@ async def network_status():
         "local_ip": best["ip_address"] if best else "127.0.0.1",
         "is_ethernet": best["is_ethernet"] if best else False,
         "speed_mbps": best["speed_mbps"] if best else 0,
+        "dhcp_enabled": best.get("dhcp_enabled") if best else None,
         "discovered_devices_count": len(online_peers),
+        "mismatched_peers": mismatched_peers,
         "active_transfers_count": active_count
     }
+
+@app.post("/api/network/configure-ethernet")
+async def configure_ethernet(req: ConfigureEthernetRequest):
+    res = await asyncio.to_thread(configure_ethernet_ipv4, req.mode, req.target_ip)
+    if discovery_engine and res.get("status") == "ok":
+        discovery_engine.mismatched_peers.clear()
+        await discovery_engine.broadcast_beacon_once()
+    return res
 
 @app.get("/api/devices")
 async def list_devices():
@@ -371,6 +386,9 @@ async def list_active_transfers():
             "peer_name": s.peer_name,
             "total_bytes": s.total_bytes,
             "transferred_bytes": s.transferred_bytes,
+            "current_speed": s.current_speed,
+            "current_item": s.current_item,
+            "save_path": s.save_path,
             "status": s.status,
             "items_count": len(s.items)
         })

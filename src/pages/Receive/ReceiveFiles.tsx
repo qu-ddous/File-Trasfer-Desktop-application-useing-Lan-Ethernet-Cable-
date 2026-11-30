@@ -10,11 +10,13 @@ import {
   Radio, 
   ShieldCheck, 
   Sparkles, 
-  Layers 
+  Layers,
+  Activity,
+  Zap
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { api } from '../../services/api';
-import { formatBytes } from '../../utils/formatters';
+import { formatBytes, formatSpeed } from '../../utils/formatters';
 import { useToast } from '../../context/ToastContext';
 
 export const ReceiveFiles: React.FC = () => {
@@ -68,7 +70,18 @@ export const ReceiveFiles: React.FC = () => {
     }
   };
 
-  const receivingTransfer = activeTransfers.find(t => t.direction === 'receive' && t.status === 'transferring');
+  const receivingTransfers = activeTransfers.filter(
+    t => t.direction === 'receive' && (t.status === 'transferring' || t.status === 'pending')
+  );
+
+  const handleCancelReceive = async (transferId: string) => {
+    try {
+      await api.cancelTransfer(transferId);
+      await refreshTransfers();
+    } catch (e) {
+      console.error("Cancel receive failed", e);
+    }
+  };
 
   return (
     <div className="space-y-6 w-full pb-12">
@@ -92,6 +105,55 @@ export const ReceiveFiles: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Live Incoming Receive Progress Bar */}
+      {receivingTransfers.filter(t => t.status === 'transferring').map((t) => {
+        const percent = t.total_bytes > 0 ? Math.min(100, Math.round((t.transferred_bytes / t.total_bytes) * 100)) : 0;
+        return (
+          <div key={t.transfer_id} className="bg-white rounded-3xl border-2 border-emerald-500/40 p-6 shadow-lg space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-700 to-teal-900 text-white flex items-center justify-center icon-shine">
+                  <Activity className="w-5 h-5 animate-pulse" />
+                </div>
+                <div>
+                  <h4 className="font-extrabold text-base text-[#20263A]">
+                    Receiving Files from <span className="text-emerald-700">{t.peer_name}</span>
+                  </h4>
+                  <p className="text-xs text-[#758096] mt-0.5">
+                    {t.items_count} item(s) &bull;{' '}
+                    <span className="font-mono font-bold text-[#20263A]">{formatBytes(t.transferred_bytes)}</span> of{' '}
+                    <span className="font-mono">{formatBytes(t.total_bytes)}</span>
+                    {t.current_item && <span className="ml-2 text-slate-500">({t.current_item})</span>}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="px-3.5 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono font-black text-xs flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>{formatSpeed(t.current_speed || 0)}</span>
+                </div>
+                <button
+                  onClick={() => handleCancelReceive(t.transfer_id)}
+                  className="flex items-center gap-1 text-xs text-[#E05252] hover:bg-[#E05252]/10 px-3 py-2 rounded-xl font-bold cursor-pointer"
+                >
+                  <X className="w-4 h-4" /> Cancel
+                </button>
+              </div>
+            </div>
+            <div className="w-full bg-[#F5F7FC] rounded-full h-3 overflow-hidden p-0.5 border border-[#E6EAF2] shadow-inner">
+              <div
+                className="bg-gradient-to-r from-emerald-600 to-teal-500 h-full transition-all duration-200 rounded-full"
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+            <div className="flex justify-between text-xs font-bold text-[#758096]">
+              <span className="text-emerald-700 text-sm">{percent}% Received</span>
+              <span className="capitalize px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700">{t.status}</span>
+            </div>
+          </div>
+        );
+      })}
 
       {incomingRequest ? (
         <div className="bg-white rounded-3xl border-2 border-[#7C3AED] p-8 shadow-xl shadow-[#7C3AED]/15 animate-fade-in space-y-6">

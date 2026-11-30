@@ -1,6 +1,9 @@
 import ipaddress
 import psutil
 import socket
+import subprocess
+import sys
+import time
 import logging
 from typing import List, Dict, Any, Optional
 
@@ -27,6 +30,46 @@ def _is_physical_ethernet_name(iface_name: str) -> bool:
     )
 
 
+def _get_dhcp_enabled_map() -> Dict[str, bool]:
+    """Reads Windows registry TCP/IP interface EnableDHCP flags in <2ms without subprocess overhead."""
+    ip_dhcp_map: Dict[str, bool] = {}
+    if sys.platform != "win32":
+        return ip_dhcp_map
+    try:
+        import winreg
+        reg_path = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path) as root:
+            idx = 0
+            while True:
+                try:
+                    subkey_name = winreg.EnumKey(root, idx)
+                    idx += 1
+                    with winreg.OpenKey(root, subkey_name) as sk:
+                        def _q(name: str):
+                            try:
+                                return winreg.QueryValueEx(sk, name)[0]
+                            except FileNotFoundError:
+                                return None
+                        enable_dhcp = _q("EnableDHCP")
+                        if enable_dhcp is None:
+                            continue
+                        is_dhcp = bool(enable_dhcp)
+                        static_ips = _q("IPAddress") or []
+                        dhcp_ip = _q("DhcpIPAddress")
+                        if isinstance(static_ips, str):
+                            static_ips = [static_ips]
+                        for ip_item in static_ips:
+                            if ip_item and ip_item != "0.0.0.0":
+                                ip_dhcp_map[str(ip_item)] = is_dhcp
+                        if dhcp_ip and dhcp_ip != "0.0.0.0":
+                            ip_dhcp_map[str(dhcp_ip)] = is_dhcp
+                except OSError:
+                    break
+    except Exception:
+        pass
+    return ip_dhcp_map
+
+
 def get_network_interfaces() -> List[Dict[str, Any]]:
     """
     Enumerates all network interfaces using real hardware link state (isup).
@@ -35,6 +78,7 @@ def get_network_interfaces() -> List[Dict[str, Any]]:
     interfaces = []
     stats = psutil.net_if_stats()
     addrs = psutil.net_if_addrs()
+    dhcp_map = _get_dhcp_enabled_map()
 
     for iface_name, iface_addrs in addrs.items():
         iface_stat = stats.get(iface_name)
@@ -82,6 +126,10 @@ def get_network_interfaces() -> List[Dict[str, Any]]:
                 except Exception:
                     calc_bcast = "255.255.255.255"
 
+            dhcp_enabled = dhcp_map.get(ip)
+            if dhcp_enabled is None and ip.startswith("169.254."):
+                dhcp_enabled = True
+
             interfaces.append({
                 "interface_name": iface_name,
                 "ip_address": ip,
@@ -92,7 +140,8 @@ def get_network_interfaces() -> List[Dict[str, Any]]:
                 "speed_mbps": speed if effective_is_up else 0,
                 "is_ethernet": is_ethernet,
                 "is_wifi": is_wifi,
-                "is_loopback": is_loopback
+                "is_loopback": is_loopback,
+                "dhcp_enabled": dhcp_enabled
             })
 
     return interfaces
@@ -139,6 +188,10 @@ def is_ip_on_wifi_subnet(peer_ip: str) -> bool:
 
     for iface in get_network_interfaces():
         if iface["is_wifi"] and iface["is_up"]:
+            if iface["ip_address"].startswith("169.254."):
+                if str(addr) == iface["ip_address"]:
+                    return True
+                continue
             try:
                 net = ipaddress.IPv4Network(f"{iface['ip_address']}/{iface['netmask']}", strict=False)
                 if addr in net:
@@ -146,6 +199,131 @@ def is_ip_on_wifi_subnet(peer_ip: str) -> bool:
             except Exception:
                 continue
     return False
+
+
+def is_ip_on_non_ethernet_subnet(peer_ip: str) -> bool:
+    """
+    Returns True if peer_ip falls inside ANY non-Ethernet interface subnet (Wi-Fi,
+    Microsoft Wi-Fi Direct virtual adapters, Cellular, VPN/Virtual, or Loopback).
+    """
+    try:
+        addr = ipaddress.IPv4Address(peer_ip.strip())
+    except Exception:
+        return True
+
+    if addr.is_loopback:
+        return True
+
+    for iface in get_network_interfaces():
+        if iface["is_ethernet"]:
+            continue
+        if not iface["is_up"] and not iface["is_wifi"]:
+            continue
+        ip_str = iface["ip_address"]
+        if ip_str.startswith("169.254."):
+            # Link-local APIPA 169.254.x.x can coexist on Ethernet; match only the virtual adapter's exact IP, never the /16 range.
+            if iface["is_up"] and str(addr) == ip_str:
+                return True
+            continue
+        try:
+            net = ipaddress.IPv4Network(f"{ip_str}/{iface['netmask']}", strict=False)
+            if addr in net:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def get_ethernet_arp_neighbors(eth_ip: str) -> List[str]:
+    """
+    Reads dynamic/reachable IPv4 neighbor IPs directly from Windows ARP cache for a specific Ethernet IP.
+    Helps discover APIPA (169.254.x.x) peers even when UDP broadcasts are dropped by a firewall.
+    """
+    if sys.platform != "win32" or not eth_ip or eth_ip == "Cable Unplugged":
+        return []
+    neighbors: List[str] = []
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            ["arp", "-a", "-N", eth_ip],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            creationflags=creationflags,
+        )
+        for line in proc.stdout.splitlines():
+            parts = line.strip().split()
+            if len(parts) < 3:
+                continue
+            cand_ip, mac_or_type, entry_type = parts[0], parts[1], parts[2].lower()
+            if entry_type != "dynamic":
+                continue
+            if cand_ip == eth_ip or cand_ip.endswith(".255") or cand_ip.startswith(("224.", "239.", "255.", "127.")):
+                continue
+            if is_ip_on_ethernet_subnet(cand_ip) and not is_ip_on_non_ethernet_subnet(cand_ip):
+                neighbors.append(cand_ip)
+    except Exception:
+        pass
+    return neighbors
+
+
+def configure_ethernet_ipv4(mode: str = "dhcp", target_peer_ip: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Reconfigures the physical Ethernet adapter on Windows for direct cable plug-and-play:
+    - mode='dhcp': switches Ethernet to Automatic IP (Windows acquires 169.254.x.x or router DHCP).
+    - mode='match_ip': assigns a non-conflicting static IP in target_peer_ip's /24 subnet.
+    Runs netsh directly if already elevated, or invokes UAC elevation when needed.
+    """
+    if sys.platform != "win32":
+        return {"status": "error", "message": "Automatic IP configuration is supported on Windows only."}
+
+    ifaces = get_network_interfaces()
+    eths = [i for i in ifaces if i["is_ethernet"] and not i["is_loopback"] and i["is_up"]]
+    if not eths:
+        eths = [i for i in ifaces if i["is_ethernet"] and not i["is_loopback"]]
+    if not eths:
+        return {"status": "error", "message": "No physical Ethernet adapter found on this PC."}
+
+    iface_name = eths[0]["interface_name"]
+    safe_iface = iface_name.replace('"', "")
+
+    if mode == "match_ip" and target_peer_ip and not target_peer_ip.strip().startswith("169.254."):
+        try:
+            peer_addr = ipaddress.IPv4Address(target_peer_ip.strip())
+            octets = str(peer_addr).split(".")
+            last = int(octets[3])
+            host = 250 if last != 250 else 251
+            new_local_ip = f"{octets[0]}.{octets[1]}.{octets[2]}.{host}"
+            netsh_cmd = f'netsh interface ipv4 set address name="{safe_iface}" static {new_local_ip} 255.255.255.0'
+            action_desc = f"Configured '{iface_name}' to {new_local_ip}/24 to match peer {target_peer_ip}."
+        except Exception as e:
+            return {"status": "error", "message": f"Invalid target IP {target_peer_ip}: {e}"}
+    else:
+        netsh_cmd = f'netsh interface ipv4 set address name="{safe_iface}" source=dhcp'
+        action_desc = f"Switched '{iface_name}' to Automatic IP (Plug & Play APIPA/DHCP)."
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    direct = subprocess.run(netsh_cmd, shell=True, capture_output=True, text=True, timeout=10, creationflags=creationflags)
+    if direct.returncode != 0:
+        # Request elevation via Windows UAC and wait for completion
+        escaped_inner = netsh_cmd.replace('"', '\\"')
+        ps_cmd = f'Start-Process cmd.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "/c {escaped_inner}"'
+        elev = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True, timeout=45)
+        if elev.returncode != 0:
+            return {
+                "status": "error",
+                "message": "Administrator permission was cancelled or failed. Please accept the UAC prompt to enable Auto-IP."
+            }
+
+    # Allow Windows 2.5s to transition link IP (e.g. APIPA assignment)
+    time.sleep(2.5)
+    updated = get_best_lan_ip()
+    return {
+        "status": "ok",
+        "interface": iface_name,
+        "message": action_desc,
+        "best_lan": updated
+    }
 
 
 def get_best_lan_ip() -> Optional[Dict[str, Any]]:
@@ -172,7 +350,8 @@ def get_best_lan_ip() -> Optional[Dict[str, Any]]:
             "speed_mbps": 0,
             "is_ethernet": True,
             "is_wifi": False,
-            "is_loopback": False
+            "is_loopback": False,
+            "dhcp_enabled": eth.get("dhcp_enabled")
         }
 
     return {
@@ -185,5 +364,6 @@ def get_best_lan_ip() -> Optional[Dict[str, Any]]:
         "speed_mbps": 0,
         "is_ethernet": True,
         "is_wifi": False,
-        "is_loopback": True
+        "is_loopback": True,
+        "dhcp_enabled": None
     }

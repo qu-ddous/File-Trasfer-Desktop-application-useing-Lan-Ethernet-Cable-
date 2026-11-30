@@ -42,6 +42,13 @@ export const api = {
   getNetworkInterfaces: async () => {
     return safeFetch(`${API_BASE}/network/interfaces`, undefined, { interfaces: [], best_lan: null });
   },
+  configureEthernet: async (mode: 'dhcp' | 'match_ip' = 'dhcp', target_ip?: string) => {
+    return safeFetch(`${API_BASE}/network/configure-ethernet`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, target_ip })
+    }, { status: 'error', message: 'Failed to configure Ethernet adapter.' });
+  },
   getDevices: async () => {
     return safeFetch(`${API_BASE}/devices`, undefined, { devices: [], online_peers: [] });
   },
