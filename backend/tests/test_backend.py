@@ -112,3 +112,48 @@ def test_discovery_wifi_vs_ethernet_mismatch(monkeypatch):
     mismatches = eng.get_mismatched_peers()
     assert len(mismatches) == 1
     assert mismatches[0]["ip_address"] == "169.254.80.219"
+
+
+def test_configure_ethernet_encoded_command(monkeypatch):
+    import base64
+    import sys
+    from app import network as net_mod
+
+    if sys.platform != "win32":
+        return
+
+    calls = []
+    class FakeResult:
+        def __init__(self, rc):
+            self.returncode = rc
+            self.stdout = ""
+            self.stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        # First call (non-elevated netsh) fails -> triggers Base64 -EncodedCommand launcher
+        return FakeResult(1 if len(calls) == 1 else 0)
+
+    monkeypatch.setattr(net_mod, "get_network_interfaces", lambda: [{
+        "interface_name": "Ethernet 2",
+        "ip_address": "192.168.123.2",
+        "netmask": "255.255.255.0",
+        "broadcast": "192.168.123.255",
+        "mac_address": "00-11-22-33-44-55",
+        "is_up": True,
+        "speed_mbps": 1000,
+        "is_ethernet": True,
+        "is_wifi": False,
+        "is_loopback": False,
+        "dhcp_enabled": False
+    }])
+    monkeypatch.setattr(net_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(net_mod.time, "sleep", lambda _: None)
+
+    res = net_mod.configure_ethernet_ipv4("dhcp")
+    assert res["status"] == "ok"
+    assert len(calls) == 2
+    launcher_args = calls[1]
+    assert "-EncodedCommand" in launcher_args
+    decoded_launcher = base64.b64decode(launcher_args[-1]).decode("utf-16-le")
+    assert "Start-Process powershell.exe -Verb RunAs" in decoded_launcher

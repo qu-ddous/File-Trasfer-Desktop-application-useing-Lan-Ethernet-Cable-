@@ -60,14 +60,17 @@ export const ShareApp: React.FC = () => {
   const handleFixFirewall = async () => {
     setIsFixingFirewall(true);
     try {
-      await api.fixFirewall();
-      showToast('info', 'Accept UAC Prompt', 'Click "Yes" on the Windows Administrator prompt to allow Port 52522 & 52521.', 5000);
-      setTimeout(() => {
-        refreshShareInfo();
-        setIsFixingFirewall(false);
-      }, 3000);
+      const res = await api.fixFirewall();
+      const allowed = res === true || res?.status === 'ok';
+      if (allowed) {
+        showToast('success', 'Windows Firewall Updated', 'Ports 52520, 52521, and 52522 are open on all networks!', 4000);
+      } else {
+        showToast('warning', 'Permission Required', 'Click "Yes" when Windows asks to allow changes to your device.', 5000);
+      }
+      refreshShareInfo();
     } catch (e) {
-      showToast('error', 'Firewall Config Failed', 'Please run fix-firewall.bat as Administrator.', 5000);
+      showToast('error', 'Firewall Config Failed', 'Please click "Yes" on the Windows Administrator prompt.', 5000);
+    } finally {
       setIsFixingFirewall(false);
     }
   };
@@ -141,7 +144,7 @@ export const ShareApp: React.FC = () => {
                 className="flex-1 md:flex-none flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs shadow-md shadow-amber-600/25 transition-all cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4" />
-                {isFixingFirewall ? 'Waiting for UAC...' : '1-Click Allow in Firewall'}
+                {isFixingFirewall ? 'Opening Windows Prompt...' : '1-Click Allow in Firewall'}
               </button>
 
               <button

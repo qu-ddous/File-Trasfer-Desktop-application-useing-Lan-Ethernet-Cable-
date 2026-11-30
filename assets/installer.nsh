@@ -1,4 +1,13 @@
+!macro customInit
+  ; Ensure old WireDrop GUI and orphaned PyInstaller child run.exe processes are terminated before upgrading
+  nsExec::ExecToLog 'taskkill /F /IM WireDrop.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM run.exe /T'
+!macroend
+
 !macro customInstall
+  ; Remove any auto-created Windows Defender Public-profile Block rules on run.exe / WireDrop.exe
+  nsExec::ExecToLog `powershell.exe -NoProfile -WindowStyle Hidden -Command "Get-NetFirewallRule | Where-Object { ($_.DisplayName -eq 'run.exe' -or $_.DisplayName -eq 'WireDrop.exe' -or $_.DisplayName -like '*WireDrop*') -and $_.Action -eq 'Block' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue"`
+
   ; Automatically configure Windows Defender Firewall for WireDrop (all network profiles)
   ExecWait 'netsh advfirewall firewall delete rule name="WireDrop Transfer TCP 52521"'
   ExecWait 'netsh advfirewall firewall add rule name="WireDrop Transfer TCP 52521" dir=in action=allow protocol=TCP localport=52521 profile=any'

@@ -855,19 +855,39 @@ async def download_app_bundle():
 @app.post("/api/system/fix-firewall")
 async def trigger_firewall_rule():
     """
-    Invokes elevated PowerShell to configure Windows Defender Firewall for WireDrop.
+    Invokes elevated PowerShell (-EncodedCommand) to remove Public-profile Block rules
+    and allow WireDrop ports 52520, 52521, 52522 across all profiles.
     """
+    if sys.platform != "win32":
+        return {"status": "triggered", "message": "Firewall rule check skipped on non-Windows."}
     try:
-        cmd = (
-            'Start-Process powershell -Verb RunAs -ArgumentList '
-            '\' -NoProfile -WindowStyle Hidden -Command '
-            '"netsh advfirewall firewall add rule name=\\"WireDrop Transfer TCP 52521\\" dir=in action=allow protocol=TCP localport=52521 profile=any; '
-            'netsh advfirewall firewall add rule name=\\"WireDrop Discovery UDP 52520\\" dir=in action=allow protocol=UDP localport=52520 profile=any; '
-            'netsh advfirewall firewall add rule name=\\"WireDrop Web Share TCP 52522\\" dir=in action=allow protocol=TCP localport=52522 profile=any" \''
-        )
+        import base64
         import subprocess
-        subprocess.Popen(["powershell.exe", "-Command", cmd], shell=True)
-        return {"status": "triggered", "message": "Elevated firewall configuration launched."}
+        inner_ps = (
+            "Get-NetFirewallRule | Where-Object { ($_.DisplayName -eq 'run.exe' -or $_.DisplayName -eq 'WireDrop.exe' -or $_.DisplayName -like '*WireDrop*') -and $_.Action -eq 'Block' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue; "
+            "netsh advfirewall firewall delete rule name='WireDrop Transfer TCP 52521' | Out-Null; "
+            "netsh advfirewall firewall add rule name='WireDrop Transfer TCP 52521' dir=in action=allow protocol=TCP localport=52521 profile=any | Out-Null; "
+            "netsh advfirewall firewall delete rule name='WireDrop Discovery UDP 52520' | Out-Null; "
+            "netsh advfirewall firewall add rule name='WireDrop Discovery UDP 52520' dir=in action=allow protocol=UDP localport=52520 profile=any | Out-Null; "
+            "netsh advfirewall firewall delete rule name='WireDrop Web Share TCP 52522' | Out-Null; "
+            "netsh advfirewall firewall add rule name='WireDrop Web Share TCP 52522' dir=in action=allow protocol=TCP localport=52522 profile=any | Out-Null"
+        )
+        encoded_inner = base64.b64encode(inner_ps.encode("utf-16-le")).decode("ascii")
+        launcher_ps = (
+            "$p = Start-Process powershell.exe -Verb RunAs -PassThru -Wait -WindowStyle Hidden "
+            f"-ArgumentList '-NoProfile','-WindowStyle','Hidden','-EncodedCommand','{encoded_inner}'; "
+            "exit $p.ExitCode"
+        )
+        encoded_launcher = base64.b64encode(launcher_ps.encode("utf-16-le")).decode("ascii")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = await asyncio.to_thread(
+            subprocess.run,
+            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_launcher],
+            capture_output=True, text=True, timeout=45, creationflags=creationflags
+        )
+        if res.returncode == 0:
+            return {"status": "ok", "message": "Windows Firewall updated cleanly."}
+        return {"status": "error", "message": "Administrator prompt was declined or failed."}
     except Exception as e:
         logger.error(f"Error launching firewall setup: {e}")
         return {"status": "error", "message": str(e)}

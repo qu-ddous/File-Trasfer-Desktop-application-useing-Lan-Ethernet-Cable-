@@ -104,11 +104,11 @@ class DiscoveryEngine:
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            sock.setblocking(False)
+            sock.settimeout(0.5)
             sock.bind((eth_ip, 0))
             sock.sendto(msg, (target_ip, self.discovery_port))
-        except (OSError, socket.error):
-            pass
+        except (OSError, socket.error) as e:
+            logger.debug(f"UDP send via {eth_ip} to {target_ip} failed: {e}")
         finally:
             if sock:
                 try:

@@ -34,12 +34,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, setTab, isOnline, 
   const handleFixFirewall = async () => {
     setFixingFirewall(true);
     try {
-      await api.fixFirewall();
-      showToast('success', 'Windows Firewall Allowed', 'Ports 52520, 52521, and 52522 are allowed in Windows Defender Firewall.');
+      const res = await api.fixFirewall();
+      const allowed = res === true || res?.status === 'ok';
+      if (allowed) {
+        showToast('success', 'Windows Firewall Allowed', 'Ports 52520, 52521, and 52522 are now open across all networks.');
+      } else {
+        showToast('warning', 'Permission Needed', 'Click "Yes" when Windows asks to allow changes to your device.');
+      }
     } catch (e) {
-      showToast('info', 'Firewall Script Started', 'Accept the Windows Administrator UAC prompt to allow sockets.');
+      showToast('warning', 'Permission Needed', 'Click "Yes" when Windows asks to allow changes to your device.');
     } finally {
-      setTimeout(() => setFixingFirewall(false), 2000);
+      setFixingFirewall(false);
     }
   };
   const navItems = [

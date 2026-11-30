@@ -305,18 +305,31 @@ def configure_ethernet_ipv4(mode: str = "dhcp", target_peer_ip: Optional[str] = 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     direct = subprocess.run(netsh_cmd, shell=True, capture_output=True, text=True, timeout=10, creationflags=creationflags)
     if direct.returncode != 0:
-        # Request elevation via Windows UAC and wait for completion
-        escaped_inner = netsh_cmd.replace('"', '\\"')
-        ps_cmd = f'Start-Process cmd.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "/c {escaped_inner}"'
-        elev = subprocess.run(["powershell.exe", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True, timeout=45)
+        import base64
+        safe_ps_iface = safe_iface.replace("'", "''")
+        if mode == "match_ip" and target_peer_ip and not target_peer_ip.strip().startswith("169.254."):
+            inner_ps = f"netsh interface ipv4 set address name='{safe_ps_iface}' static {new_local_ip} 255.255.255.0; exit $LASTEXITCODE"
+        else:
+            inner_ps = f"netsh interface ipv4 set address name='{safe_ps_iface}' source=dhcp; exit $LASTEXITCODE"
+        encoded_inner = base64.b64encode(inner_ps.encode("utf-16-le")).decode("ascii")
+        launcher_ps = (
+            "$p = Start-Process powershell.exe -Verb RunAs -PassThru -Wait -WindowStyle Hidden "
+            f"-ArgumentList '-NoProfile','-WindowStyle','Hidden','-EncodedCommand','{encoded_inner}'; "
+            "exit $p.ExitCode"
+        )
+        encoded_launcher = base64.b64encode(launcher_ps.encode("utf-16-le")).decode("ascii")
+        elev = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_launcher],
+            capture_output=True, text=True, timeout=45, creationflags=creationflags
+        )
         if elev.returncode != 0:
             return {
                 "status": "error",
-                "message": "Administrator permission was cancelled or failed. Please accept the UAC prompt to enable Auto-IP."
+                "message": "Administrator permission was cancelled or failed. Click 'Yes' when Windows asks to allow changes to your device."
             }
 
-    # Allow Windows 2.5s to transition link IP (e.g. APIPA assignment)
-    time.sleep(2.5)
+    # Allow Windows ~3s to transition link IP (e.g. APIPA 169.254.x.x assignment)
+    time.sleep(3.0)
     updated = get_best_lan_ip()
     return {
         "status": "ok",

@@ -1,4 +1,4 @@
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, execFileSync, ChildProcess } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { app } from 'electron';
@@ -11,9 +11,18 @@ export class BackendManager {
     this.apiPort = port;
   }
 
+  private killOrphanedBackend() {
+    if (process.platform === 'win32') {
+      try {
+        execFileSync('taskkill', ['/F', '/IM', 'run.exe', '/T'], { stdio: 'ignore', windowsHide: true });
+      } catch {
+        // Ignore when no orphaned run.exe exists
+      }
+    }
+  }
+
   public start(): Promise<boolean> {
     return new Promise((resolve) => {
-      const isPackaged = app.isPackaged;
       let pythonExecutable: string;
       let scriptOrBin: string;
       let args: string[] = [];
@@ -35,6 +44,11 @@ export class BackendManager {
         args = [scriptOrBin];
       }
 
+      if (scriptOrBin.endsWith('.exe')) {
+        // Ensure no stale run.exe from an older version or ungraceful close holds ports 52520-52522
+        this.killOrphanedBackend();
+      }
+
       console.log(`[BackendManager] Starting backend from: ${scriptOrBin}`);
 
       const env = {
@@ -45,7 +59,7 @@ export class BackendManager {
 
       try {
         if (scriptOrBin.endsWith('.exe')) {
-          this.process = spawn(scriptOrBin, [], { env, detached: false });
+          this.process = spawn(scriptOrBin, [], { env, detached: false, windowsHide: true });
         } else {
           this.process = spawn(pythonExecutable, args, { env, detached: false });
         }
@@ -74,8 +88,22 @@ export class BackendManager {
 
   public stop() {
     if (this.process) {
-      console.log('[BackendManager] Terminating backend process...');
-      this.process.kill();
+      console.log('[BackendManager] Terminating backend process tree...');
+      const pid = this.process.pid;
+      if (process.platform === 'win32' && pid) {
+        try {
+          // PyInstaller --onefile spawns a child run.exe; kill entire tree (/T) so port 52520-52522 never stays locked
+          execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        } catch {
+          try {
+            this.process.kill();
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        this.process.kill();
+      }
       this.process = null;
     }
   }

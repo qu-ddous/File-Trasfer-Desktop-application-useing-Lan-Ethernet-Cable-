@@ -106,12 +106,34 @@ function setupIPC() {
     }
   });
 
-  // 1-Click Windows Defender Firewall configuration
+  // 1-Click Windows Defender Firewall configuration (UTF-16LE Base64 -EncodedCommand avoids quote bugs)
   ipcMain.handle('system:fix-firewall', async () => {
     return new Promise((resolve) => {
-      const psScript = "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -Command \"netsh advfirewall firewall add rule name=\\\"WireDrop Transfer TCP 52521\\\" dir=in action=allow protocol=TCP localport=52521 profile=any; netsh advfirewall firewall add rule name=\\\"WireDrop Discovery UDP 52520\\\" dir=in action=allow protocol=UDP localport=52520 profile=any; netsh advfirewall firewall add rule name=\\\"WireDrop Web Share TCP 52522\\\" dir=in action=allow protocol=TCP localport=52522 profile=any\"'";
-      const { exec } = require('child_process');
-      exec(`powershell.exe -NoProfile -Command "${psScript}"`, (err: any) => {
+      const { execFile } = require('child_process');
+      const exeDir = path.dirname(process.execPath);
+      const wireDropExe = process.execPath;
+      const runExe = app.isPackaged
+        ? path.join(process.resourcesPath, 'backend', 'run.exe')
+        : path.join(exeDir, 'resources', 'backend', 'run.exe');
+
+      const innerScript = [
+        `Get-NetFirewallRule | Where-Object { ($_.DisplayName -eq 'run.exe' -or $_.DisplayName -eq 'WireDrop.exe' -or $_.DisplayName -like '*WireDrop*') -and $_.Action -eq 'Block' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue`,
+        `netsh advfirewall firewall delete rule name="WireDrop Transfer TCP 52521" | Out-Null`,
+        `netsh advfirewall firewall add rule name="WireDrop Transfer TCP 52521" dir=in action=allow protocol=TCP localport=52521 profile=any | Out-Null`,
+        `netsh advfirewall firewall delete rule name="WireDrop Discovery UDP 52520" | Out-Null`,
+        `netsh advfirewall firewall add rule name="WireDrop Discovery UDP 52520" dir=in action=allow protocol=UDP localport=52520 profile=any | Out-Null`,
+        `netsh advfirewall firewall delete rule name="WireDrop Web Share TCP 52522" | Out-Null`,
+        `netsh advfirewall firewall add rule name="WireDrop Web Share TCP 52522" dir=in action=allow protocol=TCP localport=52522 profile=any | Out-Null`,
+        `netsh advfirewall firewall delete rule name="WireDrop Desktop App" | Out-Null`,
+        `netsh advfirewall firewall add rule name="WireDrop Desktop App" dir=in action=allow program="${wireDropExe}" profile=any | Out-Null`,
+        `if (Test-Path "${runExe}") { netsh advfirewall firewall delete rule name="WireDrop Backend Engine" | Out-Null; netsh advfirewall firewall add rule name="WireDrop Backend Engine" dir=in action=allow program="${runExe}" profile=any | Out-Null }`
+      ].join('; ');
+
+      const encodedInner = Buffer.from(innerScript, 'utf16le').toString('base64');
+      const launcherScript = `$p = Start-Process powershell.exe -Verb RunAs -PassThru -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-WindowStyle','Hidden','-EncodedCommand','${encodedInner}'; exit $p.ExitCode`;
+      const encodedLauncher = Buffer.from(launcherScript, 'utf16le').toString('base64');
+
+      execFile('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encodedLauncher], (err: any) => {
         if (err) {
           console.error('[Main] Failed to configure firewall:', err);
           resolve(false);
